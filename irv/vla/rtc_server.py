@@ -36,9 +36,16 @@ import numpy as np
 if sys.path and sys.path[0] and pathlib.Path(sys.path[0]).resolve() == pathlib.Path(__file__).resolve().parent:
     sys.path.pop(0)     # run as a script: do not let this folder's modules shadow openpi's imports
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
-for _p in (pathlib.Path.cwd() / "src", pathlib.Path.cwd()):
-    if _p.is_dir() and str(_p) not in sys.path:
-        sys.path.append(str(_p))
+# cwd = the openpi folder chosen in the GUI. Its own code comes first, so a python whose venv was made for another
+# openpi checkout (e.g. plain openpi on this server, wuji-modified code copied from the training server) runs this code.
+_cwd = pathlib.Path.cwd()
+for _p in (_cwd / "packages" / "openpi-client" / "src", _cwd / "src"):
+    if (_p / "openpi").is_dir() or (_p / "openpi_client").is_dir():
+        if str(_p) in sys.path:
+            sys.path.remove(str(_p))
+        sys.path.insert(0, str(_p))
+if _cwd.is_dir() and str(_cwd) not in sys.path:
+    sys.path.append(str(_cwd))
 from irv.vla.rtc import guidance_weight, prefix_weights  # noqa: E402  (numpy only)
 
 log = logging.getLogger("rtc_server")

@@ -110,9 +110,9 @@ def launch_command(vla, checkpoint, port):
                                            train_config=shlex.quote(vla.get("train_config", "")),
                                            checkpoint=shlex.quote(str(checkpoint)), port=int(port))]
     rtc = vla.get("rtc", {})
-    how = WORKING.get(str(resolve(vla.get("openpi_dir", "~/openpi"))))
+    how = WORKING.get(str(resolve(vla.get("openpi_dir", "~/openpi")))) or ""
     uv = _uv() if how == "uv" else None
-    head = [uv, "run", "--no-sync", "python"] if uv else [openpi_python(vla)]
+    head = ([uv, "run", "--no-sync", "python"] if uv else [how[6:]] if how.startswith("other:") else [openpi_python(vla)])
     argv = [*head, str(SERVER_SCRIPT), "--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
             "--port", str(int(port)), "--num-steps", str(int(rtc.get("num_steps", 10))),
             "--beta", str(float(rtc.get("beta", 5.0))), "--schedule", rtc.get("schedule", "exp")]
@@ -164,6 +164,22 @@ def _uv():
     return next((c for c in cands if c and Path(c).exists()), None)
 
 
+def other_openpi_pythons(op, exclude=None, limit=3):
+    """openpi virtualenvs elsewhere on this server (~/openpi/.venv, openpi* folders next to this one or in ~): the code
+    of the chosen folder runs on top of them (openpi_load.py puts <openpi>/src first)."""
+    seen, out = {str(exclude)} if exclude else set(), []
+    roots = [Path.home() / "openpi", *sorted(Path(op).parent.glob("openpi*")), *sorted(Path.home().glob("openpi*")),
+             *sorted(Path.home().glob("*/openpi*"))]
+    for r in roots:
+        py = r / ".venv/bin/python"
+        if py.exists() and str(py) not in seen and (r / "src/openpi").is_dir():
+            seen.add(str(py))
+            out.append(str(py))
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _attempts(vla, cpu=True):
     """(name, argv prefix, env) to try in order: the venv python on CPU (like pi0.5_analyzer), the same with the GPU
     visible and without inherited library paths, then `uv run --no-sync python` in the openpi folder."""
@@ -179,6 +195,8 @@ def _attempts(vla, cpu=True):
         e.pop("LD_LIBRARY_PATH", None)
         e.pop("JAX_PLATFORMS", None)
         out.append(("venv_gpu", [py], e))
+    for other in other_openpi_pythons(op, exclude=py):
+        out.append((f"other:{other}", [other], openpi_env("cpu" if cpu else "")))
     uv = _uv()
     if uv and (op / "pyproject.toml").is_file():
         e = openpi_env("cpu" if cpu else "")

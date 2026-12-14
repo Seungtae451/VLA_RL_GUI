@@ -1,5 +1,6 @@
 """Real-time chunking client logic, viewer camera, config migration (numpy only, no Isaac / openpi)."""
 import math
+import os
 import re
 import sys
 import time
@@ -263,6 +264,37 @@ class OpenpiRunner(unittest.TestCase):
         msg = str(e.exception)
         self.assertIn("wuji_missing_module", msg)
         self.assertIn("→", msg)
+
+
+class OtherVenv(unittest.TestCase):
+    """Code copied from the training server (no venv) runs on an openpi venv that already exists on this server."""
+
+    def test_copied_code_uses_existing_venv(self):
+        import subprocess
+        import tempfile
+        home = Path(tempfile.mkdtemp())
+        plain, wuji = home / "openpi", home / "openpi_wuji"
+        for root, name in ((plain, "plain_cfg"), (wuji, "wuji_60d")):
+            cfg = root / "src/openpi/training"
+            cfg.mkdir(parents=True)
+            (root / "src/openpi/__init__.py").write_text("")
+            (cfg / "__init__.py").write_text("")
+            (cfg / "config.py").write_text("class M: action_horizon = 50; action_dim = 60; pi05 = True\n"
+                                           "class D: repo_id = 'x'\nclass C: model = M(); data = D()\n"
+                                           f"_CONFIGS_DICT = {{'{name}': C()}}\n")
+        subprocess.run([sys.executable, "-m", "venv", "--without-pip", str(plain / ".venv")], check=True)
+        site = next((plain / ".venv/lib").glob("python*/site-packages"))
+        (site / "_openpi.pth").write_text(str(plain / "src") + "\n")     # editable install of the plain checkout
+        old = os.environ.get("HOME")
+        os.environ["HOME"] = str(home)
+        try:
+            r = ob.list_configs({"openpi_dir": str(wuji)})
+        finally:
+            os.environ["HOME"] = old
+        self.assertEqual([c["name"] for c in r["configs"]], ["wuji_60d"])      # the copied code, not the venv's own
+        self.assertTrue(ob.WORKING[str(wuji.resolve())].startswith("other:"))
+        argv = ob.launch_command({"openpi_dir": str(wuji), "train_config": "wuji_60d"}, "/ck", 8000)
+        self.assertEqual(argv[0], str(plain / ".venv/bin/python"))
 
 
 class ConfigMigration(unittest.TestCase):
