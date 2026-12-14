@@ -98,6 +98,7 @@ Real_to_sim과 같은 방식(`claude` CLI, API 키 / 구독 토큰 / `claude aut
 - 시뮬레이터 쪽(`irv/vla/rtc.py`): 실행 지평 s = max(d, s_min). 시간 기준 `simulated`는 시뮬레이터가 서버를 기다린 뒤 d = (측정 지연 × 제어 Hz) 스텝만큼 이전 청크를 진행하고 새 청크로 바꿉니다 (GPU 속도와 상관없이 실제 로봇과 같은 상황). `realtime`은 추론을 별도 스레드에서 돌리며 시뮬레이터가 제어 Hz로 계속 돕니다.
 - 기록: 에피소드마다 **옆에서 본 영상 + 로봇 카메라**(mp4), 성공 여부, 평균 지연, 청크 경계에서의 액션 튐 비율(1에 가까울수록 매끄러움, RTC 끔과 비교해 보세요).
 - **실시간 보기**: 4단계에서 `실시간 보기`를 켜면 Isaac Lab을 `--livestream 2`(WebRTC)로 띄웁니다. Real_to_sim 원격 보기와 같게 내 PC의 **Isaac Sim WebRTC Streaming Client**에서 로그에 나온 서버 주소로 연결합니다 (TCP 49100, UDP 47998).
+- **학습 서버에서 띄우기 (원격)**: 4단계 `Pi0.5 서버 위치`를 `학습 서버`로 두고 SSH 주소와 원격 openpi 폴더를 넣으면, 정책 서버(RTC 포함)는 학습 서버의 venv·코드·체크포인트로 돌고 Isaac Sim은 SSH 터널(`127.0.0.1:<포트>`)로 붙습니다. 이 서버에는 openpi 환경이 필요 없습니다. 필요한 파일 5개(`irv/vla/rtc.py, rtc_server.py, openpi_load.py`)는 접속할 때 `~/.vla_rl_gui_remote`로 복사될 뿐 설치하지 않습니다. config 목록, 학습 설정 읽기, 체크포인트 찾기도 원격에서 합니다. 비밀번호 없는 SSH가 필요합니다 (`ssh-keygen` 후 `ssh-copy-id <주소>`). 작업을 멈추면 SSH가 끊기며 원격 서버도 꺼집니다.
 - 서버를 직접 띄우려면: `cd ~/openpi && .venv/bin/python <VLA_RL_GUI>/irv/vla/rtc_server.py --config <config> --checkpoint <step 폴더> --port 8000` 후 4단계에서 `떠 있는 서버에 연결`.
 
 ## Isaac 실행 방식

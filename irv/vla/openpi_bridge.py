@@ -109,24 +109,41 @@ def launch_command(vla, checkpoint, port):
         return ["bash", "-lc", tmpl.format(openpi_dir=shlex.quote(str(resolve(vla.get("openpi_dir", "~/openpi")))),
                                            train_config=shlex.quote(vla.get("train_config", "")),
                                            checkpoint=shlex.quote(str(checkpoint)), port=int(port))]
-    rtc = vla.get("rtc", {})
     how = WORKING.get(str(resolve(vla.get("openpi_dir", "~/openpi")))) or ""
     uv = _uv() if how == "uv" else None
     head = ([uv, "run", "--no-sync", "python"] if uv else [how[6:]] if how.startswith("other:") else [openpi_python(vla)])
-    argv = [*head, str(SERVER_SCRIPT), "--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
-            "--port", str(int(port)), "--num-steps", str(int(rtc.get("num_steps", 10))),
-            "--beta", str(float(rtc.get("beta", 5.0))), "--schedule", rtc.get("schedule", "exp")]
+    argv = [*head, str(SERVER_SCRIPT), "--port", str(int(port)), *server_args(vla, checkpoint)]
     if (vla.get("tokenizer") or "").strip():
         argv += ["--tokenizer", str(resolve(vla["tokenizer"]))]
-    if vla.get("online"):
-        argv.append("--online")
     return argv
 
 
+def server_args(vla, checkpoint):
+    rtc = vla.get("rtc", {})
+    args = ["--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
+            "--num-steps", str(int(rtc.get("num_steps", 10))), "--beta", str(float(rtc.get("beta", 5.0))),
+            "--schedule", rtc.get("schedule", "exp")]
+    if vla.get("online"):
+        args.append("--online")
+    return args
+
+
 def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
-    """Start the policy server; returns the Popen once the port answers. Loading pi0.5 takes 1-5 minutes."""
+    """Start the policy server; returns the Popen once it answers. Loading pi0.5 takes 1-5 minutes.
+    vla.remote: on the training server, reached through an SSH tunnel on 127.0.0.1:port."""
+    from . import remote
     if port_open("127.0.0.1", port):
         raise RuntimeError(f"포트 {port}가 이미 쓰이고 있습니다. 서버가 떠 있다면 '떠 있는 서버에 연결'로 바꾸세요.")
+    r = remote.cfg(vla)
+    if r:
+        remote.push_code(r)
+        args = server_args(vla, checkpoint)
+        if (vla.get("tokenizer") or "").strip():
+            args += ["--tokenizer", vla["tokenizer"]]
+        argv = remote.server_command(r, args, port)
+        log = open(log_path, "ab") if log_path else subprocess.DEVNULL
+        p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+        return remote.wait_ready(p, log_path, wait_s)
     argv = launch_command(vla, checkpoint, port)
     log = open(log_path, "ab") if log_path else subprocess.DEVNULL
     env = openpi_env()
@@ -211,8 +228,12 @@ def _attempts(vla, cpu=True):
 
 def run_openpi(vla, args, what, timeout=300, extra_env=None):
     """Run irv/vla/openpi_load.py in the person's openpi environment; JSON result. Tries the ways in _attempts and
-    reports every failure (last lines + a hint) when none works."""
+    reports every failure (last lines + a hint) when none works. vla.remote: on the training server over SSH."""
     import json
+    from . import remote
+    r = remote.cfg(vla)
+    if r:
+        return remote.run_loader(r, args, what, timeout, extra_env)
     op = resolve(vla.get("openpi_dir", "~/openpi"))
     if not op.is_dir():
         raise RuntimeError(f"openpi 폴더가 없습니다: {op}")

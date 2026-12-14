@@ -283,9 +283,41 @@ def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
     return out
 
 
+def find_checkpoints(roots, max_depth=5):
+    """Checkpoint step folders (params/ or model.safetensors) under roots, newest first (for a remote machine)."""
+    out = []
+    for r in roots:
+        root = pathlib.Path(r).expanduser()
+        if not root.is_dir():
+            continue
+        for dirpath, dirnames, filenames in os.walk(root):
+            d = pathlib.Path(dirpath)
+            if len(d.relative_to(root).parts) > max_depth:
+                dirnames[:] = []
+                continue
+            if "params" in dirnames or "model.safetensors" in filenames:
+                dirnames[:] = []
+                ns = sorted((d / "assets").glob("**/norm_stats.json")) if (d / "assets").is_dir() else []
+                dims = {}
+                if ns:
+                    try:
+                        j = json.loads(ns[0].read_text())
+                        dims = {k: len(v.get("mean", [])) for k, v in j.get("norm_stats", j).items()}
+                    except (ValueError, AttributeError):
+                        pass
+                out.append({"path": str(d.resolve()), "step": d.name, "exp": d.parent.name, "config_guess": d.parent.parent.name,
+                            "mtime": d.stat().st_mtime, "format": "pytorch" if "model.safetensors" in filenames else "jax",
+                            "asset_ids": [str(f.parent.relative_to(d / "assets")) for f in ns], "norm_dims": dims})
+    out.sort(key=lambda c: -c["mtime"])
+    return {"checkpoints": out[:200], "host_python": sys.executable}
+
+
 if __name__ == "__main__":
     # python openpi_load.py                          -> registered configs (the GUI's "목록" button)
     # python openpi_load.py describe CONFIG [CKPT] [DATASET]  -> the training layout (the GUI's "학습 설정에서 읽기")
+    if len(sys.argv) > 1 and sys.argv[1] == "ckpts":     # python openpi_load.py ckpts ROOT...  (no openpi import)
+        print("JSON " + json.dumps(find_checkpoints(sys.argv[2:] or ["checkpoints"]), ensure_ascii=False))
+        sys.exit(0)
     if len(sys.argv) > 2 and sys.argv[1] == "describe":
         a = sys.argv[2:] + ["", ""]
         print("JSON " + json.dumps(describe(a[0], a[1], a[2]), ensure_ascii=False, default=str))

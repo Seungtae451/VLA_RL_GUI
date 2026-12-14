@@ -73,6 +73,16 @@
     "checkpoint_roots": ["~/openpi/checkpoints", "../openpi/checkpoints", "../Real_to_sim/real2worlds2real/real2sim/outputs/openpi"],
     "openpi_dir": "~/openpi",
     "train_config": "pi05_pick_place",
+    "remote": {
+      "enabled": false,
+      "ssh": "",
+      "ssh_opts": "",
+      "openpi_dir": "~/openpi",
+      "python": "",
+      "port": 8000,
+      "checkpoint_roots": ["checkpoints"],
+      "_note": "Run the Pi0.5 server on the training server over SSH (its own venv, code, checkpoint); Isaac Sim connects through an SSH tunnel. Paths (openpi_dir, checkpoint, dataset, tokenizer) are on that machine. checkpoint_roots are relative to openpi_dir. Needs password-less SSH (key)."
+    },
     "openpi_python": "",
     "tokenizer": "",
     "online": false,
