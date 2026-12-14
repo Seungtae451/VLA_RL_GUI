@@ -6,7 +6,8 @@ checkpoint), and Isaac Sim reaches it through an SSH tunnel (openpi's websocket 
     {"enabled": true, "ssh": "me@train-server" | "<~/.ssh/config Host>", "ssh_opts": "-p 2222",
      "openpi_dir": "~/openpi_wuji", "python": "", "port": 8000}
 
-  push_code   the 5 files the remote side runs (irv/vla/{rtc,rtc_server,openpi_load}.py) go to ~/.vla_rl_gui_remote
+  push_code   the 5 files the remote side runs (irv/vla/{rtc,rtc_server,openpi_load}.py) + the local PaliGemma tokenizer
+              go to ~/.vla_rl_gui_remote
               through the same SSH connection (tar | ssh tar x); nothing is installed
   run_loader  irv/vla/openpi_load.py there (config list, training layout, checkpoint search)
   launch      `ssh -tt -L <local>:127.0.0.1:<remote> host '... rtc_server.py --host 127.0.0.1'`: one process holds both the
@@ -30,7 +31,28 @@ FILES = ("irv/__init__.py", "irv/vla/__init__.py", "irv/vla/rtc.py", "irv/vla/rt
 
 def cfg(vla):
     r = vla.get("remote") or {}
-    return r if r.get("enabled") and (r.get("ssh") or "").strip() else None
+    if not (r.get("enabled") and (r.get("ssh") or "").strip()):
+        return None
+    return dict(r, _tokenizer=(vla.get("tokenizer") or "").strip())
+
+
+TOKENIZER_ARC = "third_party/paligemma/paligemma_tokenizer.model"
+
+
+def local_tokenizer(r):
+    """The PaliGemma tokenizer on THIS machine (the GUI's setting if it is a local file, else the openpi cache or the
+    pi0.5_analyzer copy next to this repo, like pi0.5_analyzer finds it). It travels with the code to the remote side."""
+    from .openpi_load import find_tokenizer
+    t = (r or {}).get("_tokenizer") or ""
+    if t and Path(t).expanduser().is_file():
+        return Path(t).expanduser().resolve()
+    return find_tokenizer()
+
+
+def tokenizer_arg(r):
+    """--tokenizer for the remote server: only a path that is NOT a local file (then it names a file over there)."""
+    t = (r or {}).get("_tokenizer") or ""
+    return t if t and not Path(t).expanduser().is_file() else ""
 
 
 def rpath(p):
@@ -51,18 +73,21 @@ def ssh_base(r, extra=()):
             *shlex.split(r.get("ssh_opts") or ""), *extra, r["ssh"].strip()]
 
 
-def _bundle():
+def _bundle(r=None):
     buf = io.BytesIO()
     with tarfile.open(fileobj=buf, mode="w:gz") as tf:
         for f in FILES:
             tf.add(str(REPO / f), arcname=f)
+        tok = local_tokenizer(r)
+        if tok:                                  # ~4 MB; the remote openpi_load finds it under its REPO/third_party
+            tf.add(str(tok), arcname=TOKENIZER_ARC)
     return buf.getvalue()
 
 
 def push_code(r, timeout=60):
     """Copy the remote-side files (a few tens of kB) over SSH."""
     cmd = f'mkdir -p "$HOME"/{REMOTE_DIR} && tar xzf - -C "$HOME"/{REMOTE_DIR} && echo PUSHED'
-    p = subprocess.run(ssh_base(r) + [cmd], input=_bundle(), capture_output=True, timeout=timeout)
+    p = subprocess.run(ssh_base(r) + [cmd], input=_bundle(r), capture_output=True, timeout=timeout)
     if b"PUSHED" not in p.stdout:
         raise RuntimeError(ssh_error(r, p.stderr.decode("utf-8", "replace") or p.stdout.decode("utf-8", "replace")))
 

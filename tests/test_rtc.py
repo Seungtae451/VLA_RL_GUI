@@ -2,6 +2,7 @@
 import math
 import os
 import re
+import subprocess
 import sys
 import time
 import unittest
@@ -358,6 +359,25 @@ class Remote(unittest.TestCase):
         self.assertEqual((ck[0]["step"], ck[0]["format"], ck[0]["norm_dims"]["actions"]), ("30000", "jax", 2))
         info = remote.check(remote.cfg(self.vla))
         self.assertTrue(any(x.startswith("python:") for x in info["lines"]))
+
+    def test_tokenizer_travels(self):
+        """Like pi0.5_analyzer: a local paligemma_tokenizer.model is found and copied next to the remote code."""
+        from irv.vla import openpi_bridge, remote
+        tok = self.tmp / "paligemma_tokenizer.model"
+        tok.write_bytes(b"tok")
+        vla = dict(self.vla, tokenizer=str(tok))
+        r = remote.cfg(vla)
+        self.assertEqual(remote.tokenizer_arg(r), "")          # a local file is not passed as a remote path
+        remote.push_code(r)
+        sent = self.home / remote.REMOTE_DIR / remote.TOKENIZER_ARC
+        self.assertEqual(sent.read_bytes(), b"tok")
+        self.assertEqual(remote.tokenizer_arg(remote.cfg(dict(self.vla, tokenizer="~/t.model"))), "~/t.model")
+        out = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                              "from irv.vla import openpi_load as o; print(o.find_tokenizer())",
+                              str(self.home / remote.REMOTE_DIR)], capture_output=True, text=True,
+                             env=dict(os.environ, HOME=str(self.home), OPENPI_DATA_HOME=""))
+        self.assertEqual(out.stdout.strip(), str(sent.resolve()), out.stderr)
+        self.assertTrue(openpi_bridge)
 
     def test_bad_login_hint(self):
         from irv.vla import remote

@@ -104,6 +104,7 @@ TOKENIZER_URL = "gs://big_vision/paligemma_tokenizer.model"
 def find_tokenizer(extra_roots=()) -> pathlib.Path | None:
     """paligemma_tokenizer.model: openpi's cache, folders near the checkpoint, the pi0.5_analyzer copy next to us."""
     roots = [os.environ.get("OPENPI_DATA_HOME", ""), "~/.cache/openpi", *extra_roots,
+             str(REPO / "third_party" / "paligemma"),          # remote mode: the copy pushed with the code
              str(REPO.parent / "pi0.5_analyzer" / "third_party" / "paligemma"),
              str(REPO.parent / "pi05_analyzer" / "third_party" / "paligemma")]
     for r in roots:
