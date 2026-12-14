@@ -18,9 +18,23 @@ def parser(desc):
     return ap
 
 
-def start_app(ap, cameras=False):
+def add_launcher_args(ap):
+    """Isaac Lab's launcher options. Isaac Lab 3.0 (Isaac Sim 6.x) dropped `--headless` and `--enable_cameras` from
+    the CLI (headless is the default unless `--viz kit`; cameras are switched on from the launcher args), so the GUI's
+    `--headless` would fail with "unrecognized arguments". Both are added here when the launcher does not define them;
+    their values still reach the launcher (`headless` / `enable_cameras` in the namespace)."""
     from isaaclab.app import AppLauncher
     AppLauncher.add_app_launcher_args(ap)
+    known = ap._option_string_actions
+    if "--headless" not in known:
+        ap.add_argument("--headless", action="store_true", help="(Isaac Lab 3: headless is the default)")
+    if "--enable_cameras" not in known:
+        ap.add_argument("--enable_cameras", action="store_true")
+
+
+def start_app(ap, cameras=False):
+    from isaaclab.app import AppLauncher
+    add_launcher_args(ap)
     args = ap.parse_args()
     if cameras:
         args.enable_cameras = True

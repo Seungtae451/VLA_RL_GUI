@@ -425,5 +425,34 @@ class ConfigMigration(unittest.TestCase):
         self.assertIn("viewer", t["cameras"])
 
 
+class LauncherArgs(unittest.TestCase):
+    """Isaac Lab 3.0's launcher has no --headless / --enable_cameras; the GUI passes --headless anyway."""
+
+    def _fake(self, with_headless):
+        import types
+        def add(parser):
+            parser.add_argument("--livestream", type=int, default=-1)
+            if with_headless:
+                parser.add_argument("--headless", action="store_true")
+                parser.add_argument("--enable_cameras", action="store_true")
+        app = types.ModuleType("isaaclab.app")
+        app.AppLauncher = type("AppLauncher", (), {"add_app_launcher_args": staticmethod(add)})
+        pkg = types.ModuleType("isaaclab")
+        pkg.app = app
+        return {"isaaclab": pkg, "isaaclab.app": app}
+
+    def test_headless_accepted_on_both(self):
+        from unittest import mock
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "irv_isaac"))
+        import common
+        for with_headless in (False, True):
+            with mock.patch.dict(sys.modules, self._fake(with_headless)):
+                ap = common.parser("t")
+                common.add_launcher_args(ap)
+                a = ap.parse_args(["--out", "x", "--headless", "--livestream", "2"])
+                self.assertTrue(a.headless)
+                self.assertEqual(a.livestream, 2)
+
+
 if __name__ == "__main__":
     unittest.main()
