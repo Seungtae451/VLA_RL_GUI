@@ -129,4 +129,4 @@ fi
 say "자체 테스트"
 .venv/bin/python -m unittest tests.test_scene_edit tests.test_gui 2>&1 | tail -1
 
-say "완료. 시작:  bash scripts/run_gui.sh   (http://127.0.0.1:7890/)"
+say "완료. 시작:  bash scripts/run_gui.sh   (http://127.0.0.1:7893/)"

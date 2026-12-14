@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Start the GUI on http://127.0.0.1:7890/ (extra args pass through, e.g. --port 7891 --no-browser).
+# Start the GUI on http://127.0.0.1:7893/ (extra args pass through, e.g. --port 7891 --no-browser).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 [ -x .venv/bin/python ] || { echo "먼저 설치하세요:  bash scripts/setup.sh"; exit 1; }
