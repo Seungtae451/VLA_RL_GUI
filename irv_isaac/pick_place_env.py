@@ -73,6 +73,10 @@ class PickPlaceEnv(DirectRLEnv):
         dp = info["inspect"]["default_prim"] or "/World"
         lab_usd = info["build"]["lab"]
         sim_utils.UsdFileCfg(usd_path=lab_usd).func("/World/envs/env_0/Scene", sim_utils.UsdFileCfg(usd_path=lab_usd))
+        import omni.usd
+        n = lc.make_uninstanceable(omni.usd.get_context().get_stage(), "/World/envs/env_0/Scene")
+        if n:
+            print(f"[scene] USD instancing off for {n} prims (cameras are added under robot links)", flush=True)
         rob = info["inspect"]["robot"]
         joint_init = info["build"].get("joint_init", {})
         rc = t["robot"]

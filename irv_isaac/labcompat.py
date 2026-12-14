@@ -110,3 +110,23 @@ def body_pose_wxyz(asset, body_idx):
     pos = T(asset.data.body_pos_w)[:, body_idx]
     quat = quat_lab_to_wxyz(T(asset.data.body_quat_w)[:, body_idx])
     return pos, quat
+
+
+def make_uninstanceable(stage, path):
+    """Turn USD instancing off at and below `path` (both Isaac Lab versions).
+
+    Real_to_sim's scene (the URDF importer's robot, often also the objects) uses instanceable prims, and everything
+    below an instance is a read-only instance proxy: creating the cameras under robot links then fails with
+    "Cannot create prim at path ... Authoring to an instance proxy is not allowed". One environment, so the memory
+    instancing saves does not matter. Returns how many prims were changed."""
+    prim = stage.GetPrimAtPath(str(path))
+    if not prim.IsValid():
+        return 0
+    n, todo = 0, [prim]
+    while todo:
+        p = todo.pop()
+        if p.IsInstance():
+            p.SetInstanceable(False)       # its children become real prims of this stage, walked next
+            n += 1
+        todo.extend(p.GetChildren())
+    return n

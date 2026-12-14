@@ -454,5 +454,32 @@ class LauncherArgs(unittest.TestCase):
                 self.assertEqual(a.livestream, 2)
 
 
+class Uninstance(unittest.TestCase):
+    """Cameras under an instanceable robot link: instancing must be off first."""
+
+    def test_camera_under_instanced_link(self):
+        try:
+            from pxr import Usd, UsdGeom
+        except ImportError:
+            self.skipTest("no pxr")
+        import importlib.util
+        import types
+        from unittest import mock
+        spec = importlib.util.spec_from_file_location(
+            "labcompat_t", Path(__file__).resolve().parents[1] / "irv_isaac" / "labcompat.py")
+        lc = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"torch": sys.modules.get("torch") or types.ModuleType("torch")}):
+            spec.loader.exec_module(lc)
+        stage = Usd.Stage.CreateInMemory()
+        UsdGeom.Xform.Define(stage, "/Proto/link/visuals")
+        rob = UsdGeom.Xform.Define(stage, "/World/Scene/Robot").GetPrim()
+        rob.GetReferences().AddInternalReference("/Proto")
+        rob.SetInstanceable(True)
+        with self.assertRaises(Exception):
+            UsdGeom.Camera.Define(stage, "/World/Scene/Robot/link/cam")
+        self.assertEqual(lc.make_uninstanceable(stage, "/World/Scene"), 1)
+        self.assertTrue(UsdGeom.Camera.Define(stage, "/World/Scene/Robot/link/cam").GetPrim().IsValid())
+
+
 if __name__ == "__main__":
     unittest.main()
