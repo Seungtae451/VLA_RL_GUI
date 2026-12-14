@@ -53,29 +53,81 @@ def find_checkpoints(roots, max_depth=5):
     return out
 
 
+def checkpoint_info(path):
+    """What the GUI shows next to the checkpoint: JAX (params/) or PyTorch, norm stats asset ids and dims."""
+    import json
+    p = resolve(path) if path else None
+    if not p or not p.is_dir():
+        raise ValueError(f"체크포인트 폴더가 없습니다: {path}")
+    if p.name == "params" and not (p / "params").exists():
+        p = p.parent
+    ns = sorted((p / "assets").glob("**/norm_stats.json")) if (p / "assets").is_dir() else []
+    out = {"path": str(p), "format": "pytorch" if (p / "model.safetensors").exists() else "jax" if (p / "params").is_dir() else "?",
+           "asset_ids": [str(f.parent.relative_to(p / "assets")) for f in ns]}
+    if ns:
+        d = json.loads(ns[0].read_text())
+        d = d.get("norm_stats", d)
+        out["norm_dims"] = {k: len(v.get("mean", [])) for k, v in d.items()}
+    return out
+
+
 def port_open(host, port, timeout=0.3):
     with socket.socket() as s:
         s.settimeout(timeout)
         return s.connect_ex((host, int(port))) == 0
 
 
+SERVER_SCRIPT = Path(__file__).resolve().parent / "rtc_server.py"
+LOADER_SCRIPT = Path(__file__).resolve().parent / "openpi_load.py"
+
+
+def openpi_python(vla):
+    """The person's openpi virtualenv python (like pi0.5_analyzer): vla.openpi_python, else <openpi>/.venv/bin/python."""
+    if (vla.get("openpi_python") or "").strip():
+        return str(resolve(vla["openpi_python"]))
+    op = resolve(vla.get("openpi_dir", "~/openpi"))
+    for c in (op / ".venv/bin/python", op / ".venv/Scripts/python.exe"):
+        if c.exists():
+            return str(c)
+    raise RuntimeError(f"openpi 가상환경 python 을 찾지 못했습니다 ({op}/.venv). openpi 폴더를 확인하거나 'openpi python' 칸에 "
+                       "경로를 넣으세요.")
+
+
+def openpi_env(device=""):
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV")}
+    env.update(PYTHONUNBUFFERED="1", XLA_PYTHON_CLIENT_PREALLOCATE="false")
+    if device == "cpu":
+        env["JAX_PLATFORMS"] = "cpu"
+    return env
+
+
 def launch_command(vla, checkpoint, port):
-    tmpl = vla.get("launch_cmd") or ""
-    return tmpl.format(openpi_dir=shlex.quote(str(resolve(vla.get("openpi_dir", "~/openpi")))),
-                       train_config=shlex.quote(vla.get("train_config", "")), checkpoint=shlex.quote(str(checkpoint)),
-                       port=int(port))
+    """argv of the policy server. Default: this repository's RTC server in the person's openpi python (cwd = openpi).
+    A custom `launch_cmd` template ({openpi_dir} {train_config} {checkpoint} {port}) runs through bash instead."""
+    tmpl = (vla.get("launch_cmd") or "").strip()
+    if tmpl and tmpl != "builtin":
+        return ["bash", "-lc", tmpl.format(openpi_dir=shlex.quote(str(resolve(vla.get("openpi_dir", "~/openpi")))),
+                                           train_config=shlex.quote(vla.get("train_config", "")),
+                                           checkpoint=shlex.quote(str(checkpoint)), port=int(port))]
+    rtc = vla.get("rtc", {})
+    argv = [openpi_python(vla), str(SERVER_SCRIPT), "--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
+            "--port", str(int(port)), "--num-steps", str(int(rtc.get("num_steps", 10))),
+            "--beta", str(float(rtc.get("beta", 5.0))), "--schedule", rtc.get("schedule", "exp")]
+    if (vla.get("tokenizer") or "").strip():
+        argv += ["--tokenizer", str(resolve(vla["tokenizer"]))]
+    if vla.get("online"):
+        argv.append("--online")
+    return argv
 
 
 def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
-    """Start openpi's policy server; returns the Popen once the port answers. Loading pi0.5 takes 1-5 minutes."""
+    """Start the policy server; returns the Popen once the port answers. Loading pi0.5 takes 1-5 minutes."""
     if port_open("127.0.0.1", port):
-        raise RuntimeError(f"포트 {port}가 이미 쓰이고 있습니다. 서버가 떠 있다면 mode=connect로 바꾸세요.")
-    cmd = launch_command(vla, checkpoint, port)
+        raise RuntimeError(f"포트 {port}가 이미 쓰이고 있습니다. 서버가 떠 있다면 '떠 있는 서버에 연결'로 바꾸세요.")
+    argv = launch_command(vla, checkpoint, port)
     log = open(log_path, "ab") if log_path else subprocess.DEVNULL
-    env = dict(os.environ, XLA_PYTHON_CLIENT_PREALLOCATE="false")
-    for k in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV"):   # Isaac Sim's python must not leak into openpi's uv env
-        env.pop(k, None)
-    p = subprocess.Popen(["bash", "-lc", cmd], stdout=log, stderr=subprocess.STDOUT, env=env, start_new_session=True)
+    p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=openpi_env(),
+                         cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))), start_new_session=True)
     t0 = time.time()
     while time.time() - t0 < wait_s:
         if p.poll() is not None:
@@ -85,6 +137,17 @@ def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
         time.sleep(2)
     p.terminate()
     raise RuntimeError(f"Pi0.5 서버가 {wait_s}초 안에 뜨지 않았습니다. 로그: {log_path}")
+
+
+def list_configs(vla, timeout=300):
+    """Train configs registered in the person's openpi (the GUI's '목록' button), like pi0.5_analyzer."""
+    import json
+    r = subprocess.run([openpi_python(vla), str(LOADER_SCRIPT)], cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))),
+                       capture_output=True, text=True, timeout=timeout, env=openpi_env("cpu"))
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("JSON ")), None)
+    if not line:
+        raise RuntimeError("openpi config 목록을 읽지 못했습니다:\n" + (r.stderr or r.stdout)[-1500:])
+    return json.loads(line[5:])
 
 
 def _client_import(openpi_dir):
@@ -117,24 +180,40 @@ class Pi05Client:
     def prompt(self, task_text):
         return self.vla.get("prompt") or self.meta.get("prompt") or task_text
 
-    def infer(self, images, state, prompt):
-        """images: {camera name: uint8 HxWx3}; state: float32 vector in vla.state_joints order."""
+    def infer(self, images, state, prompt, rtc=None):
+        """images: {camera name: uint8 HxWx3}; state: float32 vector in vla.state_joints order.
+        rtc: None, or {"prev_actions": [L, D], "inference_delay": d, "start_index": s} (irv/vla/rtc_server.py).
+        Returns the action chunk [H, D_out]; the whole reply (timing, rtc info) stays in self.last."""
         import numpy as np
         obs = {self.vla.get("state_key", "observation/state"): np.asarray(state, np.float32), "prompt": prompt}
         cams = dict(self.vla.get("image_keys", {}))
         for key, cam in cams.items():
             if cam in images:
                 obs[key] = np.asarray(images[cam], np.uint8)
+        if rtc is not None:
+            obs["rtc"] = {"prev_actions": np.asarray(rtc["prev_actions"], np.float32),
+                          "inference_delay": int(rtc["inference_delay"]), "start_index": int(rtc["start_index"])}
         out = self.client.infer(obs)
+        self.last = out
         return np.asarray(out["actions"], np.float32)
 
 
-def chunk_to_targets(chunk, state, mode="absolute", n=None):
-    """Action chunk [H, D] -> joint targets for the next n control steps. delta: relative to the state at inference."""
+def chunk_to_targets(chunk, state, mode="absolute", n=None, dims=None):
+    """Action chunk [H, D] -> joint targets for the next n control steps. delta: relative to the state at inference.
+    dims: how many action dims are joint targets (default len(state))."""
     import numpy as np
     chunk = np.asarray(chunk, np.float32)
-    D = len(state)
+    D = int(dims or len(state))
     chunk = chunk[:, :D]
     if mode == "delta":
-        chunk = chunk + np.asarray(state, np.float32)[None]
+        chunk = chunk + np.asarray(state, np.float32)[None, :D]
     return chunk[: (n or len(chunk))]
+
+
+def targets_to_chunk(targets, state, mode="absolute"):
+    """Inverse of chunk_to_targets (the RTC prefix goes back to the server in its own output space)."""
+    import numpy as np
+    t = np.asarray(targets, np.float32)
+    if mode == "delta":
+        t = t - np.asarray(state, np.float32)[None, : t.shape[1]]
+    return t

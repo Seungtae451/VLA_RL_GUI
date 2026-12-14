@@ -89,3 +89,29 @@ def command(script, args, settings, gpus="all"):
 def _q(s):
     import shlex
     return shlex.quote(str(s))
+
+
+def stream_ip(settings, env=None):
+    """Address the Isaac Sim WebRTC Streaming Client on the person's PC connects to (as in Real_to_sim's viewer):
+    the `stream_ip` setting, the address an SSH login reached, else the default route's address."""
+    import socket
+    env = os.environ if env is None else env
+    if (settings.get("stream_ip") or "").strip():
+        return settings["stream_ip"].strip()
+    parts = env.get("SSH_CONNECTION", "").split()
+    if len(parts) >= 3 and parts[2] not in ("127.0.0.1", "::1"):
+        return parts[2]
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.connect(("10.255.255.255", 1))     # sends nothing; picks the outgoing interface
+            return sock.getsockname()[0]
+    except OSError:
+        return "127.0.0.1"
+
+
+def livestream_args(settings, env):
+    """`--livestream 2` (WebRTC, private network) + PUBLIC_IP for an Isaac Lab script; returns (args, ip)."""
+    ip = stream_ip(settings)
+    env["PUBLIC_IP"] = ip
+    env["LIVESTREAM"] = "2"
+    return ["--livestream", "2"], ip

@@ -129,6 +129,28 @@ class GUI(unittest.TestCase):
         j = self.wait_job(r["job"]["id"])
         self.assertEqual(j["status"], "failed")
         self.assertIn("연결할 수 없습니다", j["error"])
+        # 60-D layout check (torso + arms + hands), regexes expanded in URDF order
+        if real_urdf.is_dir():
+            code, r = self.call("/api/task", {"task": {"vla": {"state_joints": ["^torso_", "^right_arm_", "^left_arm_", "^rj_dg_", "^lj_dg_"],
+                                                                "action_joints": []}}})
+            code, jc = self.call("/api/vla/joints", {})
+            self.assertEqual(code, 200, jc)
+            self.assertEqual(jc["state_joints"]["dim"], 60)
+            self.assertEqual(jc["action_joints"]["names"], jc["state_joints"]["names"])
+            hand = [n for n in jc["state_joints"]["names"] if n.startswith("rj_dg_")]
+            self.assertEqual(hand[:5], ["rj_dg_1_1", "rj_dg_1_2", "rj_dg_1_3", "rj_dg_1_4", "rj_dg_2_1"])
+        # checkpoint facts (norm stats dims) for the 4th step
+        ck = TMP / "ck/pi05_x/exp/100"
+        (ck / "params").mkdir(parents=True)
+        (ck / "assets/rby1").mkdir(parents=True)
+        (ck / "assets/rby1/norm_stats.json").write_text(json.dumps({"norm_stats": {"state": {"mean": [0] * 60}, "actions": {"mean": [0] * 60}}}))
+        code, info = self.call("/api/vla/ckpt_info", {"path": str(ck)})
+        self.assertEqual(code, 200, info)
+        self.assertEqual((info["format"], info["norm_dims"]["actions"], info["asset_ids"]), ("jax", 60, ["rby1"]))
+        # viewer camera from the built scene
+        from irv import viewcam
+        vc = viewcam.resolve(st["task"], si)
+        self.assertGreater(vc["eye"][2], vc["target"][2])
         # host check
         code, _ = self.call("/api/state", host="evil.example")
         self.assertEqual(code, 403)

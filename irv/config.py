@@ -24,9 +24,15 @@ def default():
     return json.loads(DEFAULT_FILE.read_text("utf-8"))
 
 
+OLD_LAUNCH = ("cd {openpi_dir} && uv run --no-sync scripts/serve_policy.py --port {port} policy:checkpoint "
+              "--policy.config={train_config} --policy.dir={checkpoint}")
+
+
 def load(project="default", path=None):
     f = Path(path) if path else project_dir(project) / "task.json"
     saved = json.loads(f.read_text("utf-8")) if f.is_file() else {}
+    if (saved.get("vla") or {}).get("launch_cmd") == OLD_LAUNCH:   # the old default: now the built-in RTC server
+        saved["vla"]["launch_cmd"] = ""
     return merge(default(), saved)
 
 

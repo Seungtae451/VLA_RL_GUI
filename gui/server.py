@@ -118,6 +118,21 @@ def state():
         "runtime": rt, "root": str(ROOT)}
 
 
+def vla_joint_check(t):
+    """state / action joint lists resolved against the URDF (same order rule as the Isaac env)."""
+    from irv import urdf as urdf_mod
+    order = [j["name"] for j in joint_table(t)]
+    out = {}
+    for key in ("state_joints", "action_joints"):
+        spec = t["vla"].get(key) or (t["vla"]["state_joints"] if key == "action_joints" else [])
+        try:
+            names = urdf_mod.expand(spec, order) if order else []
+            out[key] = {"names": names, "dim": len(names)}
+        except ValueError as e:
+            out[key] = {"error": str(e)}
+    return out
+
+
 def presets():
     return {n: reward.load_preset(n) for n in reward.presets()}
 
@@ -272,7 +287,14 @@ class Handler(BaseHTTPRequestHandler):
             if ck:
                 t["vla"]["checkpoint"] = ck
                 config.save(t, project())
-            return {"job": mgr.inference(t, APP["settings"], ck, int(b.get("episodes") or t["vla"]["episodes"])).meta}
+            return {"job": mgr.inference(t, APP["settings"], ck, int(b.get("episodes") or t["vla"]["episodes"]),
+                                         live=bool(b.get("live"))).meta}
+        if path == "/api/vla/configs":
+            return ob.list_configs(task()["vla"])
+        if path == "/api/vla/ckpt_info":
+            return ob.checkpoint_info(b.get("path") or task()["vla"].get("checkpoint", ""))
+        if path == "/api/vla/joints":
+            return vla_joint_check(task())
         if path == "/api/rl/teacher":
             if mgr.busy({"inference", "teacher", "student", "play"}):
                 raise ValueError("다른 Isaac 작업이 실행 중입니다.")

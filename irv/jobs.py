@@ -137,7 +137,7 @@ class Manager:
             self._check(rc, "장면 만들기")
         return self._thread(j, fn)
 
-    def inference(self, task, settings, checkpoint, episodes):
+    def inference(self, task, settings, checkpoint, episodes, live=False):
         out = paths.project_dir(self.project) / "vla_runs" / time.strftime("%Y%m%d-%H%M%S")
         j = self._new("inference", f"Pi0.5 추론 ({Path(checkpoint).name if checkpoint else 'server'})", out=out,
                       checkpoint=checkpoint, episodes=episodes)
@@ -150,7 +150,8 @@ class Manager:
             if vla.get("mode", "launch") == "launch":
                 if not checkpoint:
                     raise RuntimeError("체크포인트를 고르세요.")
-                job.log(f"Pi0.5 서버 시작: {ob.launch_command(vla, checkpoint, port)}")
+                job.log(f"Pi0.5 서버 시작 (openpi: {vla.get('openpi_dir')}, config: {vla.get('train_config')}): "
+                        f"{' '.join(ob.launch_command(vla, checkpoint, port))}")
                 sp = ob.launch_server(vla, checkpoint, int(port), log_path=out / "policy_server.log")
                 job.procs.append(sp)
                 server = f"127.0.0.1:{port}"
@@ -158,10 +159,20 @@ class Manager:
             elif not ob.port_open(host, int(port)):
                 raise RuntimeError(f"Pi0.5 서버({server})에 연결할 수 없습니다.")
             try:
-                argv, env, rt = isaac_runtime.command(paths.ROOT / "irv_isaac/run_inference.py",
-                                                      ["--project", self.project, "--out", str(out), "--server", server,
-                                                       "--checkpoint", checkpoint or "", "--episodes", str(episodes),
-                                                       "--headless"], settings)
+                args = ["--project", self.project, "--out", str(out), "--server", server,
+                        "--checkpoint", checkpoint or "", "--episodes", str(episodes), "--headless"]
+                argv, env, rt = isaac_runtime.command(paths.ROOT / "irv_isaac/run_inference.py", args, settings)
+                if live:
+                    extra, ip = isaac_runtime.livestream_args({**settings, "stream_ip": vla.get("stream_ip") or settings.get("stream_ip", "")}, env)
+                    if rt["mode"] == "docker":       # docker gets the variables through -e
+                        argv[argv.index("--rm") + 1:argv.index("--rm") + 1] = ["-e", f"PUBLIC_IP={ip}", "-e", "LIVESTREAM=2"]
+                        argv[-1] += " " + " ".join(extra)
+                    else:
+                        argv += extra
+                    job.meta["stream_ip"] = ip
+                    job.save()
+                    job.log(f"실시간 보기: 내 PC의 'Isaac Sim WebRTC Streaming Client'에서 서버 {ip} 로 연결하세요 "
+                            "(TCP 49100, UDP 47998). 처음엔 셰이더 컴파일로 몇 분 걸립니다.")
                 job.log(f"Isaac 실행 방식: {rt['mode']}")
                 self._check(self._run(job, argv, env), "추론 테스트")
             finally:

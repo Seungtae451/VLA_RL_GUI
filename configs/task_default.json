@@ -62,6 +62,7 @@
 
   "cameras": {
     "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0], "width": 224, "height": 224, "focal_length": 18.0},
+    "viewer": {"eye": null, "target": null, "width": 960, "height": 540, "focal_length": 18.0, "_note": "video / live-view camera, not given to Pi0.5; null = automatic side view of the table and the black box"},
     "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "width": 224, "height": 224, "focal_length": 12.0, "enabled": false}
   },
 
@@ -72,15 +73,32 @@
     "checkpoint_roots": ["~/openpi/checkpoints", "../openpi/checkpoints", "../Real_to_sim/real2worlds2real/real2sim/outputs/openpi"],
     "openpi_dir": "~/openpi",
     "train_config": "pi05_pick_place",
-    "launch_cmd": "cd {openpi_dir} && uv run --no-sync scripts/serve_policy.py --port {port} policy:checkpoint --policy.config={train_config} --policy.dir={checkpoint}",
+    "openpi_python": "",
+    "tokenizer": "",
+    "online": false,
+    "launch_cmd": "",
+    "_launch_note": "launch_cmd empty = this repository's RTC server (irv/vla/rtc_server.py) in <openpi>/.venv/bin/python, loading the config + checkpoint like pi0.5_analyzer. A bash template ({openpi_dir} {train_config} {checkpoint} {port}) runs your own server instead.",
     "prompt": "",
     "state_joints": ["right_arm_0", "right_arm_1", "right_arm_2", "right_arm_3", "right_arm_4", "right_arm_5", "right_arm_6", "^rj_dg_"],
     "image_keys": {"observation/image": "head", "observation/wrist_image": "wrist"},
+    "action_joints": [],
+    "_joints_note": "state_joints / action_joints: exact names or regexes, expanded in URDF order. action_joints empty = same as state_joints. They must match the order used in training (e.g. the 60-D layout).",
     "state_key": "observation/state",
     "action": "absolute",
     "action_steps": 8,
     "episodes": 5,
-    "record_video": true
+    "record_video": true,
+    "rtc": {
+      "enabled": true,
+      "timing": "simulated",
+      "delay_steps": "auto",
+      "min_exec": 0,
+      "delay_buffer": 10,
+      "num_steps": 10,
+      "beta": 5.0,
+      "schedule": "exp",
+      "_note": "Real-time chunking (Black et al. 2025). timing simulated: the simulator waits for the server and then runs d steps of the old chunk (d = delay_steps, auto = measured latency x control Hz); realtime: inference in a thread while the simulator runs at control Hz. min_exec = minimum execution horizon s_min (0 = action_steps). beta = guidance clip, schedule = soft prefix mask (exp | linear | ones | zeros = hard mask)."
+    }
   },
 
   "rl": {

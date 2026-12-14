@@ -7,7 +7,8 @@ taken from that file (spawn=None): its pose, fixed base, drives and initial join
 robot sits where you put it, never where the original usdz had it.
 
 control = "rl"            action [-1, 1]^A: arm joint deltas (x action_scale_arm) + hand (1 synergy value, or 20 deltas)
-control = "vla_absolute"  action = absolute joint targets of the VLA's joints (vla.state_joints order)
+control = "vla_absolute"  action = absolute joint targets of the VLA's action joints (vla.action_joints, default
+                          vla.state_joints, order kept)
 """
 import glob
 import math
@@ -27,6 +28,7 @@ from isaaclab.utils import configclass
 
 from irv import reward as reward_mod
 from irv import urdf as urdf_mod
+from irv import viewcam
 from irv_isaac import labcompat as lc
 
 try:
@@ -91,6 +93,17 @@ class PickPlaceEnv(DirectRLEnv):
         self.obj = RigidObject(RigidObjectCfg(prim_path=_in_scene(info["build"]["objects"][tgt["name"]]["path"], dp), spawn=None))
         self.cams = {}
         for name in self.camera_names:
+            if name == "viewer":            # third-person camera for videos / live view, fixed in the scene
+                c = viewcam.resolve(t, info)
+                q = lc.quat_wxyz_to_lab(lc.quat_from_rpy_wxyz(c["rpy_deg"]))
+                self.cams[name] = TiledCamera(TiledCameraCfg(
+                    prim_path=SCENE_NS + "/irv_viewer_cam",
+                    offset=TiledCameraCfg.OffsetCfg(pos=tuple(c["eye"]), rot=tuple(q), convention="world"),
+                    data_types=["rgb"], width=int(c["width"]), height=int(c["height"]),
+                    spawn=sim_utils.PinholeCameraCfg(focal_length=float(c.get("focal_length", 18.0)),
+                                                     clipping_range=(0.05, 50.0))))
+                self.viewer_cfg = c
+                continue
             c = t["cameras"][name]
             link = rob["links"].get(c["parent"])
             if not link:
@@ -119,8 +132,14 @@ class PickPlaceEnv(DirectRLEnv):
         if len(self.arm_ids) != 7 or not self.hand_ids:
             raise RuntimeError(f"팔/손 관절을 찾지 못했습니다 (arm {len(self.arm_ids)}, hand {len(self.hand_ids)}): {names}")
         self.ctrl_ids = self.arm_ids + self.hand_ids
-        self.vla_names = urdf_mod.expand(t["vla"]["state_joints"], names)
+        # regex entries expand in URDF order (Isaac's own joint order is breadth-first: fingers interleaved), so
+        # `^rj_dg_` gives rj_dg_1_1, rj_dg_1_2, ... as in the dataset; then mapped to Isaac's indices by name
+        order = [j["name"] for j in t.get("_joint_table", []) if j["name"] in names] or names
+        self.vla_names = urdf_mod.expand(t["vla"]["state_joints"], order)
         self.vla_ids = [names.index(n) for n in self.vla_names]
+        # action dims -> joints: vla.action_joints (default: the same joints as the state)
+        self.act_names = urdf_mod.expand(t["vla"].get("action_joints") or t["vla"]["state_joints"], order)
+        self.act_ids = [names.index(n) for n in self.act_names]
         dev = self.device
         hn = [names[i] for i in self.hand_ids]
         lo = lc.T(self.robot.data.soft_joint_pos_limits)[0, :, 0]
@@ -193,7 +212,7 @@ class PickPlaceEnv(DirectRLEnv):
         a = actions.clone()
         if self.control == "vla_absolute":
             full = self.q_target.clone()
-            full[:, self.vla_ids] = a
+            full[:, self.act_ids] = a
             self.prev_action = self.rl_from_targets(full[:, self.ctrl_ids])
             self.q_target = torch.max(torch.min(full, self.q_hi), self.q_lo)
             return
@@ -313,7 +332,8 @@ def make_env(task, info, control="rl", cameras=(), num_envs=None, demo_dirs=(), 
     cfg.observation_space = dims["teacher"]
     if control == "vla_absolute":
         names = [j["name"] for j in task.get("_joint_table", [])]
-        cfg.action_space = len(urdf_mod.expand(task["vla"]["state_joints"], names)) if names else 27
+        spec = task["vla"].get("action_joints") or task["vla"]["state_joints"]
+        cfg.action_space = len(urdf_mod.expand(spec, names)) if names else 27
     else:
         cfg.action_space = A
     return PickPlaceEnv(cfg, task, info, control=control, cameras=cameras, demo_dirs=demo_dirs)
