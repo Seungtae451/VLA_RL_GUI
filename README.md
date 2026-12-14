@@ -1,2 +1,96 @@
-# VLA_RL_GUI
-Vla를 이용한 강화학습
+# VLA RL GUI
+
+**Real_to_sim이 만든 장면(usdz)에서 Pi0.5로 추론을 시험하고, Pi0.5를 따라 배운 teacher가 강화학습으로 student를 가르치는 브라우저 GUI입니다.**
+
+대상 작업: 초록 작업대 위의 물체를 **RB-Y1 + Tesollo DG-5F-M 손**이 잡아 **검은 상자** 안에 넣기.
+
+![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-333) ![Isaac Sim 5.1 | 6.2](https://img.shields.io/badge/Isaac_Sim-5.1_%7C_6.2-76b900) ![Pi0.5](https://img.shields.io/badge/VLA-Pi0.5_(openpi)-5b9dff) ![local only](https://img.shields.io/badge/GUI-127.0.0.1:7890-2ea44f)
+
+## 폴더 배치
+
+Real_to_sim과 **같은 위치에 나란히** 둡니다. 이 GUI가 옆 폴더의 `runs/*/output/scene.usdz`와 로봇 URDF, Isaac Sim 설치를 그대로 찾아 씁니다.
+
+```
+작업폴더/
+├─ Real_to_sim/          ← 영상 → scene.usdz (runs/<작업>/output/scene.usdz)
+└─ VLA_RL_GUI/           ← 이 저장소 (inference_rl_vla)
+```
+
+```bash
+cd 작업폴더            # Real_to_sim이 있는 곳
+git clone https://github.com/Seungtae451/VLA_RL_GUI.git
+cd VLA_RL_GUI
+bash scripts/setup.sh                  # GUI + 장면 편집 (.venv: usd-core, Pillow)
+bash scripts/setup.sh --openpi         # (Pi0.5 서버가 아직 없으면) ~/openpi clone + uv sync + Isaac python에 openpi-client
+bash scripts/run_gui.sh                # http://127.0.0.1:7890/
+```
+
+원격 서버라면 내 PC에서 `ssh -N -L 7890:127.0.0.1:7890 <사용자>@<서버>` 후 `http://localhost:7890/`. 다른 폴더 이름이면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/run_gui.sh`.
+
+## 화면 순서
+
+| 단계 | 하는 일 |
+|---|---|
+| **1. 장면** | Real_to_sim 결과 목록에서 usdz를 골라 **불러오기**. 로봇 위치, 물체 목록, 크기, 색을 보여 주고 **초록 작업대와 검은 상자를 자동으로 추천**합니다 (색, 크기, 이름 점수). 표에서 바꿀 수 있습니다. **장면 만들기**는 원본 usdz를 건드리지 않고 `data/projects/default/scene/scene_edit.usda`를 만듭니다. **Isaac Sim에서 보기**는 Real_to_sim의 뷰어(창 또는 WebRTC)로 엽니다. |
+| **2. 로봇** | **초기 좌표** x, y, z, roll, pitch, yaw를 넣고 고정(fixed base). usdz의 월드 고정 조인트도 같이 옮기므로 어떤 시뮬레이터에서도 그 자리에 섭니다. **초기 관절값**은 관절 표(URDF 범위 표시)에 직접 넣거나, 알고 있는 값을 `이름: 값` 줄 / JSON으로 한 번에 붙여 넣습니다 (rad 또는 도, 정규식 이름 가능). 범위를 넘는 값은 범위 끝으로 맞추고 알려 줍니다. |
+| **3. 물체** | 기본으로 **10×10×10 cm 주황색 상자**가 있습니다. 크기, 색, 질량, 마찰, 위치(비우면 작업대 윗면 가운데), 회전, 학습용 무작위 범위를 정하고 더 추가할 수 있습니다. `role=target` 물체가 잡을 대상입니다. |
+| **4. Pi0.5 추론** | 찾은 체크포인트 목록(또는 경로)에서 골라 **추론 테스트 시작**. openpi 서버를 이 PC에서 띄우고(1~5분) 장면에서 에피소드를 돌려 **성공률, 영상, 궤적**을 남깁니다. 이미 떠 있는 서버에 연결도 됩니다. |
+| **5. 강화학습** | **보상 함수**를 항목별 가중치·매개변수로 정하고(프리셋 있음), **teacher → student** 순서로 학습합니다. 곡선(성공률, 보상)과 체크포인트 재생(▶)이 있습니다. |
+| **설정** | Isaac 실행 방식, Claude 키와 호출 한도. |
+
+## Teacher-student 방식
+
+```
+Pi0.5 추론 기록 (4단계)                       teacher: 특권 정보(물체·상자 위치, 관절)를 보는 정책
+  궤적 + 행동  ─────────────▶  ① 행동 복제 (Pi0.5 행동 따라하기)
+                                ② PPO + 보상 함수
+                                   · imitation 항목: Pi0.5 관절 궤적을 따라가면 보상
+                                   · BC 손실: 매 반복 줄어들어 RL이 Pi0.5보다 나아질 여지
+                                          │ teacher_best.pt
+                                          ▼
+                               student: 실제 로봇이 아는 것(관절 + 잡음 섞인 물체 위치)만 보는 정책
+                                ① DAgger: student가 간 상태마다 teacher가 정답 행동을 붙임
+                                ② PPO + 보상 함수 + teacher 따라하기 손실(점점 감소)
+                                   critic은 특권 정보를 봄 (asymmetric actor-critic)
+```
+
+- 행동 공간: 오른팔 7관절 변화량 + 손 1값(펴기 0 ↔ 쥐기 1, `robot.hand_close` 자세 사이 보간). `hand_action: "full"`이면 손 20관절 각각.
+- 보상 항목: `reach`, `grasp`, `lift`, `transport`, `above_bin`, `in_bin`, `release`, `success`(종료), `imitation`, `action_rate`, `joint_vel`, `drop`(종료). 성공 = 상자 안 + 정지 + 손 펴짐.
+- 학습 중 **중지**를 누르면 체크포인트를 저장하고 끝냅니다.
+
+## Claude 사용 (최소화)
+
+Real_to_sim과 같은 방식(`claude` CLI, API 키 / 구독 토큰 / `claude auth login`)으로 부르지만, **시뮬레이션·학습 루프 안에서는 절대 부르지 않습니다.**
+
+| 언제 | 횟수 |
+|---|---|
+| 장면에서 작업대/검은 상자를 **로컬 점수로 확신하지 못할 때만** (이름·크기·색 요약 JSON만 보냄, 이미지 없음) | 장면당 1회 |
+| 학습 기록 옆 **Claude에게 분석 요청** 버튼을 눌렀을 때 (보상 가중치·하이퍼파라미터 제안) | 누를 때만 |
+
+- 도구 없음(`--tools ""`), MCP 없음, 세션 저장 없음, JSON 답 한 번.
+- 같은 질문은 `cache/claude/`에서 답해 **다시 돈을 쓰지 않습니다**. 하루 호출 상한(기본 5회), 호출 기록과 비용은 설정 화면에.
+- 키는 Real_to_sim GUI에서 '기억'한 것(`~/.config/real2sim_gui/anthropic_key`)을 그대로 씁니다.
+
+## Pi0.5 체크포인트 조건
+
+- openpi 형식 학습 스텝 폴더 (`<checkpoints>/<config>/<exp>/<step>/`에 `params/` 또는 `model.safetensors`).
+- **openpi train config 이름**과 **state 관절 순서**가 학습 때와 같아야 합니다. 기본은 Real_to_sim 상위 프로젝트의 `pi05_pick_place`(오른팔 7 + 오른손 관절)와 같은 배치입니다. 다르면 4단계 화면의 `state 관절 순서`, `이미지 키 → 카메라`, `액션 방식(absolute/delta)`을 맞추세요.
+- 서버 실행 명령은 화면에서 바꿀 수 있습니다 (기본: `uv run scripts/serve_policy.py ... policy:checkpoint --policy.config=... --policy.dir=...`).
+
+## Isaac 실행 방식
+
+Real_to_sim이 설치한 것을 다시 씁니다 (설정 → 실행 방식 `auto`):
+
+1. `Real_to_sim/envs/isaac62` (Isaac Sim 6.2 + Isaac Lab 3)
+2. Real_to_sim 설정의 로컬 Isaac Lab (`isaaclab.sh -p`, Isaac Sim 5.1 + Isaac Lab 2.3)
+3. docker `nvcr.io/nvidia/isaac-lab:2.3.0` (작업폴더를 같은 경로로 마운트, `--network host`로 Pi0.5 서버 연결)
+
+Isaac Lab 2.x와 3.x의 차이(데이터 접근, 쿼터니언 순서, write API)는 `irv_isaac/labcompat.py`가 맞춥니다.
+
+## 확인한 것 / 남은 것
+
+- **확인함 (GPU 없는 클라우드 컨테이너)**: usdz 읽기·로봇 위치/고정 조인트/초기 관절/주황 상자 쓰기(usd-core), 작업대·상자 자동 판별, Claude 호출 조건·캐시·한도(가짜 claude), 보상 함수, PPO teacher → DAgger+PPO student 학습(장난감 환경에서 성공률 기준 통과), GUI 전체 흐름(브라우저).
+- **아직 못 함**: Isaac Sim/Isaac Lab에서 실제 실행, 실제 Pi0.5 체크포인트 추론. 첫 실행에서 나오는 오류(관절/링크 prim 이름, 카메라 위치, 드라이브 게인 등)는 로그를 보여 주시면 맞추겠습니다.
+- 손 쥐기 자세(`robot.hand_close`)와 카메라 위치(`cameras`)는 추정값입니다. 실제 값으로 바꾸면 정확해집니다.
+
+`python -m unittest discover -s tests` 로 자체 테스트를 돌릴 수 있습니다 (torch 필요한 학습 테스트 포함).
