@@ -235,6 +235,20 @@ class RTCPolicy:
         return self.p.metadata
 
 
+def cuda_check(where):
+    """A PyTorch checkpoint runs on cuda: a CPU-only torch fails deep inside openpi with
+    "Torch not compiled with CUDA enabled". Say which python and how to check, up front."""
+    import sys
+    import torch
+    if torch.cuda.is_available():
+        return
+    built = torch.version.cuda
+    why = ("CPU 전용 torch입니다" if not built else f"CUDA {built}용 torch인데 GPU를 못 씁니다 (드라이버/CUDA_VISIBLE_DEVICES)")
+    raise SystemExit(f"[{where}] {why}: torch {torch.__version__}, python {sys.executable}\n"
+                     f"→ 확인: {sys.executable} -c \"import torch; print(torch.__version__, torch.version.cuda, "
+                     f"torch.cuda.is_available())\"")
+
+
 def main():
     ap = argparse.ArgumentParser(description="openpi policy server with real-time chunking (RTC)")
     ap.add_argument("--config", required=True, help="openpi train config: registered name, or path/to/file.py:VAR")
@@ -252,6 +266,9 @@ def main():
 
     from irv.vla.openpi_load import create_policy
     from openpi.serving import websocket_policy_server
+
+    if (pathlib.Path(a.checkpoint).expanduser() / "model.safetensors").is_file():
+        cuda_check("Pi0.5 정책 서버 (PyTorch 체크포인트)")
 
     policy, _cfg, facts = create_policy(a.config, a.checkpoint, tokenizer=a.tokenizer, online=a.online,
                                         num_steps=a.num_steps, default_prompt=a.default_prompt)

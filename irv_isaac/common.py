@@ -32,10 +32,27 @@ def add_launcher_args(ap):
         ap.add_argument("--enable_cameras", action="store_true")
 
 
+def cuda_check(args):
+    """Isaac Lab runs the simulation on cuda:0 by default; a CPU-only torch in the Isaac python otherwise stops much
+    later with "Torch not compiled with CUDA enabled", without saying which python it was."""
+    dev = str(getattr(args, "device", "cuda:0") or "cuda:0")
+    if not dev.startswith("cuda"):
+        return
+    import torch
+    if torch.cuda.is_available():
+        return
+    built = torch.version.cuda
+    why = "CPU 전용 torch입니다" if not built else f"CUDA {built}용 torch인데 GPU를 못 씁니다 (드라이버/CUDA_VISIBLE_DEVICES)"
+    raise SystemExit(f"[Isaac Sim 쪽] {why}: torch {torch.__version__}, python {sys.executable}\n"
+                     f"→ 확인: {sys.executable} -c \"import torch; print(torch.__version__, torch.version.cuda, "
+                     f"torch.cuda.is_available())\"")
+
+
 def start_app(ap, cameras=False):
     from isaaclab.app import AppLauncher
     add_launcher_args(ap)
     args = ap.parse_args()
+    cuda_check(args)
     if cameras:
         args.enable_cameras = True
     app = AppLauncher(args).app
