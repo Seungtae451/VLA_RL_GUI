@@ -138,8 +138,8 @@ def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
     if r:
         remote.push_code(r)
         args = server_args(vla, checkpoint)
-        if (vla.get("tokenizer") or "").strip():
-            args += ["--tokenizer", vla["tokenizer"]]
+        if remote.tokenizer_arg(r):
+            args += ["--tokenizer", remote.tokenizer_arg(r)]
         argv = remote.server_command(r, args, port)
         log = open(log_path, "ab") if log_path else subprocess.DEVNULL
         p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
@@ -290,8 +290,13 @@ def describe(vla, checkpoint="", timeout=300):
     """The training layout read in the person's openpi environment (irv/vla/openpi_load.py describe)."""
     args = ["describe", vla.get("train_config", ""), str(checkpoint or ""),
             str(resolve(vla["dataset"])) if (vla.get("dataset") or "").strip() else ""]
+    from . import remote
     env = {}
-    if (vla.get("tokenizer") or "").strip():
+    r = remote.cfg(vla)
+    if r:                                   # a local tokenizer file goes along with the code (remote.local_tokenizer)
+        if remote.tokenizer_arg(r):
+            env["IRV_TOKENIZER"] = remote.tokenizer_arg(r)
+    elif (vla.get("tokenizer") or "").strip():
         env["IRV_TOKENIZER"] = str(resolve(vla["tokenizer"]))
     if vla.get("online"):
         env["IRV_OPENPI_ONLINE"] = "1"
