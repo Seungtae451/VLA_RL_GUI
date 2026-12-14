@@ -19,6 +19,8 @@ import sys
 import time
 
 REPO = pathlib.Path(__file__).resolve().parents[2]
+if sys.path and sys.path[0] and pathlib.Path(sys.path[0]).resolve() == pathlib.Path(__file__).resolve().parent:
+    sys.path.pop(0)     # run as a script: do not let this folder's modules shadow openpi's imports
 
 
 def log(msg: str) -> None:
