@@ -230,6 +230,41 @@ class Layout(unittest.TestCase):
         self.assertEqual(t["vla"]["state_joints"], ["right_arm_0", "rj_dg_1_1"])
 
 
+class OpenpiRunner(unittest.TestCase):
+    """Fallbacks when the openpi environment does not start the way pi0.5_analyzer does."""
+
+    def make(self, body):
+        import os
+        import tempfile
+        op = Path(tempfile.mkdtemp())
+        (op / ".venv/bin").mkdir(parents=True)
+        os.symlink(sys.executable, op / ".venv/bin/python")
+        cfg = op / "src/openpi/training"
+        cfg.mkdir(parents=True)
+        (op / "src/openpi/__init__.py").write_text("")
+        (cfg / "__init__.py").write_text("")
+        (cfg / "config.py").write_text(body)
+        return op
+
+    def test_cwd_src_and_gpu_retry(self):
+        op = self.make("import os\nif os.environ.get('JAX_PLATFORMS') == 'cpu':\n    raise RuntimeError('needs gpu')\n"
+                       "class M: action_horizon = 50; action_dim = 60; pi05 = True\n"
+                       "class D: repo_id = 'me/rby1'\n"
+                       "class C: model = M(); data = D()\n_CONFIGS_DICT = {'pi05_rby1': C()}\n")
+        vla = {"openpi_dir": str(op)}
+        r = ob.list_configs(vla)
+        self.assertEqual(r["configs"][0]["name"], "pi05_rby1")
+        self.assertEqual(ob.WORKING[str(op.resolve())], "venv_gpu")
+
+    def test_all_fail_reports_hint(self):
+        op = self.make("import wuji_missing_module\n")
+        with self.assertRaises(RuntimeError) as e:
+            ob.list_configs({"openpi_dir": str(op)})
+        msg = str(e.exception)
+        self.assertIn("wuji_missing_module", msg)
+        self.assertIn("→", msg)
+
+
 class ConfigMigration(unittest.TestCase):
     def test_old_launch_cmd_becomes_builtin(self):
         import json

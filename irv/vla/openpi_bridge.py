@@ -110,7 +110,10 @@ def launch_command(vla, checkpoint, port):
                                            train_config=shlex.quote(vla.get("train_config", "")),
                                            checkpoint=shlex.quote(str(checkpoint)), port=int(port))]
     rtc = vla.get("rtc", {})
-    argv = [openpi_python(vla), str(SERVER_SCRIPT), "--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
+    how = WORKING.get(str(resolve(vla.get("openpi_dir", "~/openpi"))))
+    uv = _uv() if how == "uv" else None
+    head = [uv, "run", "--no-sync", "python"] if uv else [openpi_python(vla)]
+    argv = [*head, str(SERVER_SCRIPT), "--config", vla.get("train_config", ""), "--checkpoint", str(checkpoint),
             "--port", str(int(port)), "--num-steps", str(int(rtc.get("num_steps", 10))),
             "--beta", str(float(rtc.get("beta", 5.0))), "--schedule", rtc.get("schedule", "exp")]
     if (vla.get("tokenizer") or "").strip():
@@ -126,7 +129,10 @@ def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
         raise RuntimeError(f"포트 {port}가 이미 쓰이고 있습니다. 서버가 떠 있다면 '떠 있는 서버에 연결'로 바꾸세요.")
     argv = launch_command(vla, checkpoint, port)
     log = open(log_path, "ab") if log_path else subprocess.DEVNULL
-    p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=openpi_env(),
+    env = openpi_env()
+    if WORKING.get(str(resolve(vla.get("openpi_dir", "~/openpi")))) in ("venv_gpu", "uv"):
+        env.pop("LD_LIBRARY_PATH", None)
+    p = subprocess.Popen(argv, stdout=log, stderr=subprocess.STDOUT, env=env,
                          cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))), start_new_session=True)
     t0 = time.time()
     while time.time() - t0 < wait_s:
@@ -139,15 +145,84 @@ def launch_server(vla, checkpoint, port=8000, log_path=None, wait_s=900):
     raise RuntimeError(f"Pi0.5 서버가 {wait_s}초 안에 뜨지 않았습니다. 로그: {log_path}")
 
 
+WORKING = {}       # openpi folder -> how the last successful run started python ("venv" | "venv_gpu" | "uv")
+
+HINTS = (
+    ("No module named 'openpi'", "이 python에 openpi가 설치돼 있지 않습니다. 학습할 때 쓰는 python 경로를 'openpi python' 칸에 넣으세요."),
+    ("No module named", "학습 환경에 있는 모듈을 이 python이 못 찾습니다. 'openpi python' 칸에 학습에 쓰는 python을 넣거나, 그 모듈이 있는 폴더를 알려 주세요."),
+    ("undefined symbol", "CUDA/torch 라이브러리가 섞였습니다 (Isaac Sim의 LD_LIBRARY_PATH 등). 새 터미널에서 GUI를 다시 띄워 보세요."),
+    ("get_config", "train config 이름이 이 openpi에 등록돼 있지 않습니다. '목록'에서 고르거나 file.py:변수 형식으로 넣으세요."),
+    ("OFFLINE:", "인터넷 없이 받을 수 없는 파일입니다 (위 메시지 참고)."),
+)
+
+
+def _uv():
+    import shutil
+    from ..paths import real_to_sim_dir
+    r2s = real_to_sim_dir("")
+    cands = [shutil.which("uv"), str(Path.home() / ".local/bin/uv"), str(r2s / ".tools/bin/uv") if r2s else ""]
+    return next((c for c in cands if c and Path(c).exists()), None)
+
+
+def _attempts(vla, cpu=True):
+    """(name, argv prefix, env) to try in order: the venv python on CPU (like pi0.5_analyzer), the same with the GPU
+    visible and without inherited library paths, then `uv run --no-sync python` in the openpi folder."""
+    op = resolve(vla.get("openpi_dir", "~/openpi"))
+    out = []
+    try:
+        py = openpi_python(vla)
+    except RuntimeError:
+        py = None
+    if py:
+        out.append(("venv", [py], openpi_env("cpu" if cpu else "")))
+        e = openpi_env("")
+        e.pop("LD_LIBRARY_PATH", None)
+        e.pop("JAX_PLATFORMS", None)
+        out.append(("venv_gpu", [py], e))
+    uv = _uv()
+    if uv and (op / "pyproject.toml").is_file():
+        e = openpi_env("cpu" if cpu else "")
+        e.pop("LD_LIBRARY_PATH", None)
+        out.append(("uv", [uv, "run", "--no-sync", "python"], e))
+    if not out:
+        openpi_python(vla)        # raises the "no venv" message
+    pref = WORKING.get(str(op))
+    out.sort(key=lambda a: a[0] != pref)
+    return out
+
+
+def run_openpi(vla, args, what, timeout=300, extra_env=None):
+    """Run irv/vla/openpi_load.py in the person's openpi environment; JSON result. Tries the ways in _attempts and
+    reports every failure (last lines + a hint) when none works."""
+    import json
+    op = resolve(vla.get("openpi_dir", "~/openpi"))
+    if not op.is_dir():
+        raise RuntimeError(f"openpi 폴더가 없습니다: {op}")
+    errors = []
+    for name, prefix, env in _attempts(vla):
+        env.update(extra_env or {})
+        try:
+            r = subprocess.run(prefix + [str(LOADER_SCRIPT), *args], cwd=str(op), capture_output=True, text=True,
+                               timeout=timeout, env=env)
+        except (OSError, subprocess.TimeoutExpired) as e:
+            errors.append((name, prefix, f"{type(e).__name__}: {e}"))
+            continue
+        line = next((ln for ln in r.stdout.splitlines() if ln.startswith("JSON ")), None)
+        if line:
+            WORKING[str(op)] = name
+            return json.loads(line[5:])
+        errors.append((name, prefix, (r.stderr or r.stdout).strip()))
+    msg = [f"{what}:"]
+    for name, prefix, err in errors:
+        tail = "\n".join(err.splitlines()[-12:])
+        hint = next((h for k, h in HINTS if k in err), "")
+        msg.append(f"--- {' '.join(prefix)} ---\n{tail}" + (f"\n→ {hint}" if hint else ""))
+    raise RuntimeError("\n".join(msg))
+
+
 def list_configs(vla, timeout=300):
     """Train configs registered in the person's openpi (the GUI's '목록' button), like pi0.5_analyzer."""
-    import json
-    r = subprocess.run([openpi_python(vla), str(LOADER_SCRIPT)], cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))),
-                       capture_output=True, text=True, timeout=timeout, env=openpi_env("cpu"))
-    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("JSON ")), None)
-    if not line:
-        raise RuntimeError("openpi config 목록을 읽지 못했습니다:\n" + (r.stderr or r.stdout)[-1500:])
-    return json.loads(line[5:])
+    return run_openpi(vla, [], "openpi config 목록을 읽지 못했습니다", timeout)
 
 
 def _client_import(openpi_dir):
@@ -173,21 +248,15 @@ def put(obs, key, value):
 
 
 def describe(vla, checkpoint="", timeout=300):
-    """The training layout read in the person's openpi venv (irv/vla/openpi_load.py describe)."""
-    import json
-    argv = [openpi_python(vla), str(LOADER_SCRIPT), "describe", vla.get("train_config", ""), str(checkpoint or ""),
+    """The training layout read in the person's openpi environment (irv/vla/openpi_load.py describe)."""
+    args = ["describe", vla.get("train_config", ""), str(checkpoint or ""),
             str(resolve(vla["dataset"])) if (vla.get("dataset") or "").strip() else ""]
-    env = openpi_env("cpu")
+    env = {}
     if (vla.get("tokenizer") or "").strip():
         env["IRV_TOKENIZER"] = str(resolve(vla["tokenizer"]))
     if vla.get("online"):
         env["IRV_OPENPI_ONLINE"] = "1"
-    r = subprocess.run(argv, cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))), capture_output=True, text=True,
-                       timeout=timeout, env=env)
-    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("JSON ")), None)
-    if not line:
-        raise RuntimeError("학습 설정을 읽지 못했습니다:\n" + (r.stderr or r.stdout)[-1500:])
-    return json.loads(line[5:])
+    return run_openpi(vla, args, "학습 설정을 읽지 못했습니다", timeout, env)
 
 
 class Pi05Client:

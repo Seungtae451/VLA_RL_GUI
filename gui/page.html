@@ -56,7 +56,8 @@ const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>
 let S=null, TAB='scene', JOB=null, LOGSIZE=0, PICK={};
 const TABS=[['scene','1. 장면','Real_to_sim usdz'],['robot','2. 로봇','초기 좌표 · 관절값'],['objects','3. 물체','주황 상자 등'],
 ['vla','4. Pi0.5 추론','체크포인트 테스트'],['rl','5. 강화학습','보상 · teacher/student'],['settings','설정','Isaac · Claude']];
-function toast(t,c=''){const e=$('#toast');e.textContent=t;e.className=c}
+function toast(t,c=''){const e=$('#toast');t=String(t??'');const ln=t.split('\n');e.textContent=ln[0]+(ln.length>1?' (전체 내용은 오른쪽 로그 칸)':'');e.className=c;e.title=t;
+ if(c=='err'&&ln.length>1){JOB='-';$('#logh').textContent='오류 전체';$('#log').textContent=t}}
 async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
  const j=await r.json();if(!r.ok||j.error){throw new Error(j.error||r.status)}return j}
 async function act(fn,ok){try{const r=await fn();if(ok)toast(ok,'good');await load();return r}catch(e){toast(e.message,'err')}}
