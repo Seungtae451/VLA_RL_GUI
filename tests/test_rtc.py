@@ -584,5 +584,41 @@ class NormStatsFromDataset(unittest.TestCase):
             self.assertEqual(src2, src)
 
 
+class Video(unittest.TestCase):
+    """Episode videos: real H.264 mp4 when an ffmpeg exists, else a GIF; never a broken 1 kB mp4."""
+
+    def _frames(self):
+        return [np.full((121, 161, 3), i * 8, np.uint8) for i in range(30)]   # odd size like side-by-side
+
+    def test_mp4_or_gif(self):
+        import tempfile
+        from irv import video
+        d = Path(tempfile.mkdtemp())
+        name, how = video.write_video(d / "e.mp4", self._frames(), 15)
+        if video.ffmpeg_exe():
+            self.assertEqual((name, how), ("e.mp4", "ffmpeg"))
+            probe = subprocess.run([video.ffmpeg_exe(), "-v", "error", "-i", str(d / "e.mp4"), "-f", "null", "-"],
+                                   capture_output=True, text=True)
+            self.assertEqual(probe.returncode, 0, probe.stderr)
+        else:
+            self.assertEqual(name, "e.gif")
+
+    def test_no_encoder_gives_gif_and_no_broken_mp4(self):
+        import tempfile
+        from unittest import mock
+        from irv import video
+        d = Path(tempfile.mkdtemp())
+
+        def broken(path, frames, fps):
+            Path(path).write_bytes(b"x" * 900)
+            raise RuntimeError("no plugin")
+        with mock.patch.object(video, "_ffmpeg", broken), mock.patch.object(video, "_pyav", broken), \
+                mock.patch.object(video, "_opencv", broken):
+            name, how = video.write_video(d / "e.mp4", self._frames(), 15)
+        self.assertEqual(name, "e.gif")
+        self.assertFalse((d / "e.mp4").exists())
+        self.assertIn("no plugin", how)
+
+
 if __name__ == "__main__":
     unittest.main()
