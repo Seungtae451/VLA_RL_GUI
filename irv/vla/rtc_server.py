@@ -136,6 +136,29 @@ def torch_sampler(model, num_steps, beta):
 
 
 # ---------------------------------------------------------------------------------------------------- policy
+def flat_transforms(t):
+    """openpi CompositeTransform -> the flat list of its transforms."""
+    inner = getattr(t, "transforms", None)
+    if inner is None or not isinstance(inner, (list, tuple)):
+        return [t]
+    return [x for sub in inner for x in flat_transforms(sub)]
+
+
+ACTION_STEPS = ("DeltaActions", "Normalize", "PadStatesAndActions")
+
+
+def action_steps(chain, obs, actions):
+    """Model-space actions without the transforms that cannot take them: the observation goes through every input
+    transform; the actions go only through the generic action-space ones (DeltaActions with the state as it is at
+    that point, Normalize, padding). Other transforms are assumed to leave the action layout as it is."""
+    data, y = obs, np.asarray(actions, np.float32)
+    for t in chain:
+        if type(t).__name__ in ACTION_STEPS:
+            y = t({"state": np.array(data["state"], copy=True), "actions": np.array(y, copy=True)})["actions"]
+        data = t(data)
+    return np.asarray(y, np.float32)
+
+
 class RTCPolicy:
     """Wraps openpi's Policy: plain requests go to it unchanged, requests with "rtc" use guided sampling."""
 
@@ -151,6 +174,9 @@ class RTCPolicy:
         self.sample = torch_sampler(m, self.num_steps, self.beta) if self.torch else jax_sampler(m, self.num_steps, self.beta)
         self.last_raw = None
         self.prefix_source = "?"
+        self.chain = flat_transforms(policy._input_transform)
+        self.delta_mask = next((list(t.mask) for t in self.chain if type(t).__name__ == "DeltaActions"
+                                and getattr(t, "mask", None) is not None and any(t.mask)), None)
 
     def reset(self):
         self.last_raw = None
@@ -214,27 +240,34 @@ class RTCPolicy:
         # the previous actions through the training transforms = the model's own action space. Some training
         # transforms (e.g. a fork whose dataset actions are not the policy's output layout) cannot take the
         # output-space actions back: then the model's own previous raw chunk, shifted by what was executed, is used.
-        y, why = None, ""
+        y, why, src = None, "", "transforms"
         try:
             inputs = self.p._input_transform(jax.tree.map(lambda x: x, {**obs, "actions": prev_full}))
             y = inputs.pop("actions", None)
         except Exception as e:  # noqa: BLE001
             why = f"{type(e).__name__}: {e}"
+            inputs = self.p._input_transform(jax.tree.map(lambda x: x, obs))
+            if self.delta_mask is not None:
+                # delta actions: the previous raw chunk is relative to the OLD state. Redo only the action-space
+                # steps (DeltaActions against the state at that point, Normalize, padding) with the current state.
+                try:
+                    y, src = action_steps(self.chain, jax.tree.map(lambda x: x, obs), prev_full), "delta-manual"
+                except Exception as e2:  # noqa: BLE001
+                    why += f" / delta-manual: {type(e2).__name__}: {e2}"
             if why != getattr(self, "_prefix_warned", ""):
                 self._prefix_warned = why
-                print(f"[rtc] previous actions do not go through the input transforms ({why}); "
-                      "using the previous raw chunk instead", flush=True)
-            inputs = self.p._input_transform(jax.tree.map(lambda x: x, obs))
-        if y is not None:
-            self.prefix_source = "transforms"
-            y = np.asarray(y, np.float32)[: self.H]
-        elif self.last_raw is not None:
-            self.prefix_source = "last_raw"
-            y = np.concatenate([self.last_raw[s:], np.repeat(self.last_raw[-1:], s, axis=0)], axis=0)[: self.H]
-        else:
+                print(f"[rtc] previous actions do not go through the input transforms ({why}); prefix from "
+                      f"{src if y is not None else 'the previous raw chunk'}", flush=True)
+        if y is None and self.last_raw is not None:
+            # absolute actions: the model's own previous raw chunk, shifted by what was executed, is exact
+            src = "last_raw"
+            y = np.concatenate([self.last_raw[s:], np.repeat(self.last_raw[-1:], s, axis=0)], axis=0)
+        if y is None:
             out = self._run(inputs)
             out["rtc"] = {"used": False, "why": why or "no prefix: the input transforms drop actions"}
             return out
+        self.prefix_source = src
+        y = np.asarray(y, np.float32)[: self.H]
         A = y.shape[-1]
         w = prefix_weights(d, L, self.H, self.schedule)[:, None] * (np.arange(A) < min(D, A))[None, :].astype(np.float32)
         out = self._run(inputs, y, w)
@@ -293,6 +326,11 @@ def main():
     meta.update(rtc=True, num_steps=a.num_steps, rtc_beta=a.beta, rtc_schedule=a.schedule)
     print(f"RTC server: H={rp.H} A={rp.A} steps={a.num_steps} beta={a.beta} schedule={a.schedule} "
           f"norm={facts['norm_dims']}", flush=True)
+    names = [type(t).__name__ for t in rp.chain]
+    dm = rp.delta_mask
+    print(f"input transforms: {' -> '.join(names)}; delta actions: "
+          f"{f'{sum(map(bool, dm))} of {len(dm)} dims' if dm else 'no (absolute)'}", flush=True)
+    meta.update(input_transforms=names, delta_action_dims=int(sum(map(bool, dm))) if dm else 0)
     srv = websocket_policy_server.WebsocketPolicyServer(policy=rp, host=a.host, port=a.port, metadata=meta)
     print(f"RTC SERVER READY on {a.host}:{a.port}", flush=True)
     srv.serve_forever()

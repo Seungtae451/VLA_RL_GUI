@@ -499,6 +499,7 @@ class PrefixFallback(unittest.TestCase):
             return {"state": np.zeros(A, np.float32)}
         rp.p = type("P", (), {"_input_transform": staticmethod(transform)})()
         rp.H, rp.A, rp.schedule, rp.prefix_source = H, A, "exp", "?"
+        rp.chain, rp.delta_mask = [], None
         rp.last_raw = np.arange(H * A, dtype=np.float32).reshape(H, A)
         seen = {}
 
@@ -618,6 +619,47 @@ class Video(unittest.TestCase):
         self.assertEqual(name, "e.gif")
         self.assertFalse((d / "e.mp4").exists())
         self.assertIn("no plugin", how)
+
+
+class DeltaPrefix(unittest.TestCase):
+    """Delta-action training configs: when a transform rejects the actions, the prefix is rebuilt against the
+    CURRENT state with the real DeltaActions / Normalize / PadStatesAndActions."""
+
+    def test_action_steps_match_direct_math(self):
+        try:
+            from openpi import transforms as T
+        except Exception as e:  # noqa: BLE001
+            self.skipTest(f"openpi: {e}")
+        from irv.vla import rtc_server as rs
+
+        class Inputs:
+            def __call__(self, d):
+                if "actions" in d:
+                    raise ValueError("operands could not be broadcast together with shapes (60,) (27,)")
+                return {"state": np.asarray(d["observation/state"], np.float32)}
+        mask = [True] * 3 + [False] * 3
+        ns = {"state": T.NormStats(mean=np.zeros(6), std=np.ones(6) * 2),
+              "actions": T.NormStats(mean=np.ones(6) * 0.5, std=np.ones(6) * 4)}
+        chain = rs.flat_transforms(T.compose([Inputs(), T.compose([T.DeltaActions(mask), T.Normalize(ns)]),
+                                              T.PadStatesAndActions(8)]))
+        self.assertEqual([type(t).__name__ for t in chain], ["Inputs", "DeltaActions", "Normalize", "PadStatesAndActions"])
+        state = np.arange(6, dtype=np.float32)
+        prev = np.ones((4, 6), np.float32) * 3
+        y = rs.action_steps(chain, {"observation/state": state}, prev)
+        want = (prev - np.where(mask, state, 0)[None] - 0.5) / (4 + 1e-6)
+        self.assertEqual(y.shape, (4, 8))
+        np.testing.assert_allclose(y[:, :6], want, rtol=1e-5)
+        np.testing.assert_allclose(y[:, 6:], 0)
+
+        rp = object.__new__(rs.RTCPolicy)          # infer(): picks this path, not the stale raw chunk
+        rp.p = type("P", (), {"_input_transform": staticmethod(T.compose(chain))})()
+        rp.H, rp.A, rp.schedule, rp.prefix_source = 4, 8, "exp", "?"
+        rp.chain, rp.delta_mask, rp.last_raw = chain, mask, np.full((4, 8), 9.0, np.float32)
+        seen = {}
+        rp._run = lambda inputs, y=None, w=None: seen.update(y=y) or {"actions": np.zeros((4, 6))}
+        out = rp.infer({"observation/state": state, "rtc": {"prev_actions": prev, "inference_delay": 1, "start_index": 2}})
+        self.assertEqual(out["rtc"]["prefix_source"], "delta-manual")
+        np.testing.assert_allclose(seen["y"][:, :6], want, rtol=1e-5)
 
 
 if __name__ == "__main__":
