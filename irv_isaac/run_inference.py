@@ -162,12 +162,11 @@ try:
         np.savez_compressed(out / f"episode_{ep:03d}.npz", success=succ, chunk_switch=np.asarray(switches, np.int32),
                             **{k: np.stack(v) for k, v in rec.items()})
         vid = None
-        if frames and imageio is not None:
-            vid = f"episode_{ep:03d}.mp4"
-            try:
-                imageio.mimsave(out / vid, frames, fps=max(1, int(hz) // 2))
-            except Exception:  # noqa: BLE001 - no ffmpeg plugin: keep a few stills instead
-                vid = None
+        if frames:
+            from irv.video import write_video
+            vid, how = write_video(out / f"episode_{ep:03d}.mp4", frames, fps=max(1, int(hz) // 2))
+            print(f"영상: {vid or '저장 못 함'} ({how})", flush=True)
+            if (vid is None or vid.endswith(".gif")) and imageio is not None:   # stills too, as before
                 for i, fr in enumerate(frames[:: max(1, len(frames) // 6)]):
                     imageio.imwrite(out / f"episode_{ep:03d}_{i}.png", fr)
         lat = [x["latency_ms"] for x in runner.log[1:]] or [x["latency_ms"] for x in runner.log]
