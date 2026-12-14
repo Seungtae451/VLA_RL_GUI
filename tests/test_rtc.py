@@ -481,5 +481,108 @@ class Uninstance(unittest.TestCase):
         self.assertTrue(UsdGeom.Camera.Define(stage, "/World/Scene/Robot/link/cam").GetPrim().IsValid())
 
 
+class PrefixFallback(unittest.TestCase):
+    """Training transforms that reject output-space actions: RTC uses the previous raw chunk instead of failing."""
+
+    def test_transform_error_falls_back_to_last_raw(self):
+        try:
+            import jax  # noqa: F401
+        except ImportError:
+            self.skipTest("no jax")
+        from irv.vla import rtc_server
+        rp = object.__new__(rtc_server.RTCPolicy)
+        H, A = 10, 32
+
+        def transform(d):
+            if "actions" in d:
+                raise ValueError("operands could not be broadcast together with shapes (60,) (27,)")
+            return {"state": np.zeros(A, np.float32)}
+        rp.p = type("P", (), {"_input_transform": staticmethod(transform)})()
+        rp.H, rp.A, rp.schedule, rp.prefix_source = H, A, "exp", "?"
+        rp.last_raw = np.arange(H * A, dtype=np.float32).reshape(H, A)
+        seen = {}
+
+        def run(inputs, y=None, w=None):
+            seen["y"] = y
+            return {"actions": np.zeros((H, 60))}
+        rp._run = run
+        out = rp.infer({"state": np.zeros(60), "rtc": {"prev_actions": np.zeros((6, 60)), "inference_delay": 2,
+                                                       "start_index": 4}})
+        self.assertTrue(out["rtc"]["used"])
+        self.assertEqual(out["rtc"]["prefix_source"], "last_raw")
+        self.assertIn("broadcast", out["rtc"]["transform_error"])
+        np.testing.assert_array_equal(seen["y"][0], rp.last_raw[4])
+
+
+class NormStatsFromDataset(unittest.TestCase):
+    """No norm stats in the checkpoint or the config: computed from the training dataset once, then reused."""
+
+    def test_compute_and_cache(self):
+        op = Path(__file__).resolve().parents[2] / "openpi" / "src"
+        if not (op / "openpi" / "shared" / "normalize.py").is_file():
+            self.skipTest("no openpi source")
+        from unittest import mock as _m
+        try:
+            sys.path.insert(0, str(op))
+            sys.path.insert(0, str(op.parent / "packages" / "openpi-client" / "src"))
+            if "transformers" not in sys.modules:
+                try:
+                    import transformers  # noqa: F401
+                except ImportError:
+                    sys.modules["transformers"] = _m.MagicMock()
+            from openpi import transforms  # noqa: F401
+            from openpi.shared import normalize  # noqa: F401
+        except Exception as e:  # noqa: BLE001
+            self.skipTest(f"openpi import: {e}")
+        import tempfile
+        import types
+        from unittest import mock
+        from irv.vla import openpi_load as ol
+        tmp = Path(tempfile.mkdtemp())
+        root = tmp / "ds"
+        (root / "meta").mkdir(parents=True)
+        (root / "meta" / "info.json").write_text("{}")
+        rng = np.random.default_rng(0)
+        frames = [{"observation.state": rng.normal(3.0, 2.0, 60).astype(np.float32),
+                   "action": rng.normal(-1.0, 0.5, (5, 60)).astype(np.float32)} for _ in range(300)]
+
+        class Meta:
+            def __init__(self, repo_id, root=None):
+                self.fps, self.tasks = 30, {}
+
+        class DS:
+            def __init__(self, repo_id, root=None, delta_timestamps=None):
+                pass
+
+            def __len__(self):
+                return len(frames)
+
+            def __getitem__(self, i):
+                return frames[i]
+        lr = types.ModuleType("lerobot.common.datasets.lerobot_dataset")
+        lr.LeRobotDataset, lr.LeRobotDatasetMetadata = DS, Meta
+        mods = {"lerobot": types.ModuleType("lerobot"), "lerobot.common": types.ModuleType("lerobot.common"),
+                "lerobot.common.datasets": types.ModuleType("lerobot.common.datasets"),
+                "lerobot.common.datasets.lerobot_dataset": lr}
+        repack = lambda d: {"state": d["observation.state"], "actions": d["action"]}  # noqa: E731
+        dc = types.SimpleNamespace(asset_id="wuji", norm_stats=None, repo_id="me/wuji", action_sequence_keys=["action"],
+                                   repack_transforms=types.SimpleNamespace(inputs=[repack]),
+                                   data_transforms=types.SimpleNamespace(inputs=[]), prompt_from_task=False)
+        cfg = types.SimpleNamespace(name="wuji_60d", assets_dirs=str(tmp / "assets"),
+                                    model=types.SimpleNamespace(action_horizon=5))
+        ckpt = tmp / "ckpt"
+        ckpt.mkdir()
+        with mock.patch.dict(sys.modules, mods), mock.patch.object(ol, "NORM_CACHE", tmp / "cache"):
+            with self.assertRaises(SystemExit):
+                ol.resolve_norm_stats(cfg, dc, ckpt, "")
+            ns, src = ol.resolve_norm_stats(cfg, dc, ckpt, str(root))
+            self.assertTrue(src.startswith("computed:"))
+            self.assertEqual(len(ns["state"].mean), 60)
+            self.assertAlmostEqual(float(np.mean(ns["state"].mean)), 3.0, delta=0.3)
+            self.assertAlmostEqual(float(np.mean(ns["actions"].mean)), -1.0, delta=0.1)
+            ns2, src2 = ol.resolve_norm_stats(cfg, dc, ckpt, str(root))       # cached: no dataset read
+            self.assertEqual(src2, src)
+
+
 if __name__ == "__main__":
     unittest.main()

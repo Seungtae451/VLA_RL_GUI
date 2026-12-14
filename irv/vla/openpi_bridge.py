@@ -125,6 +125,10 @@ def server_args(vla, checkpoint):
             "--schedule", rtc.get("schedule", "exp")]
     if vla.get("online"):
         args.append("--online")
+    ds = (vla.get("dataset") or "").strip()
+    if ds:      # norm stats are computed from it when the checkpoint has none (path on the server's machine)
+        from . import remote
+        args += ["--dataset", ds if remote.cfg(vla) else str(resolve(ds))]
     return args
 
 

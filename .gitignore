@@ -5,3 +5,4 @@ data/
 cache/
 settings.json
 *.egg-info/
+computed_norm_stats/
