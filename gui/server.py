@@ -292,7 +292,25 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vla/configs":
             return ob.list_configs(task()["vla"])
         if path == "/api/vla/ckpt_info":
-            return ob.checkpoint_info(b.get("path") or task()["vla"].get("checkpoint", ""))
+            from irv.vla import remote
+            v = task()["vla"]
+            ck = b.get("path") or v.get("checkpoint", "")
+            if remote.cfg(v):
+                found = ob.run_openpi(v, ["ckpts", ck], "원격 체크포인트를 읽지 못했습니다", 120)["checkpoints"]
+                if not found:
+                    raise ValueError(f"원격에 체크포인트가 없습니다: {ck}")
+                return found[0]
+            return ob.checkpoint_info(ck)
+        if path == "/api/vla/remote_check":
+            from irv.vla import remote
+            r = remote.cfg(task()["vla"])
+            if not r:
+                raise ValueError("원격 서버를 켜고 SSH 주소를 넣으세요.")
+            return remote.check(r)
+        if path == "/api/vla/remote_ckpts":
+            v = task()["vla"]
+            roots = [x for x in (v.get("remote") or {}).get("checkpoint_roots", []) if x] or ["checkpoints"]
+            return ob.run_openpi(v, ["ckpts", *roots], "원격 체크포인트를 찾지 못했습니다", 120)
         if path == "/api/vla/autofill":
             rep, ok = jobs.apply_training_layout(project(), b.get("checkpoint", ""))
             return {"report": rep, "ok": ok, "joints": vla_joint_check(task())}

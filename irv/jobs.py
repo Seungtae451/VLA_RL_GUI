@@ -160,8 +160,14 @@ class Manager:
             if vla.get("mode", "launch") == "launch":
                 if not checkpoint:
                     raise RuntimeError("체크포인트를 고르세요.")
-                job.log(f"Pi0.5 서버 시작 (openpi: {vla.get('openpi_dir')}, config: {vla.get('train_config')}): "
-                        f"{' '.join(ob.launch_command(vla, checkpoint, port))}")
+                from .vla import remote
+                rc = remote.cfg(vla)
+                if rc:
+                    job.log(f"Pi0.5 서버 시작: 원격 {rc['ssh']} (openpi: {rc.get('openpi_dir')}, config: "
+                            f"{vla.get('train_config')}), SSH 터널 127.0.0.1:{port} → 원격 {rc.get('port') or 8000}")
+                else:
+                    job.log(f"Pi0.5 서버 시작 (openpi: {vla.get('openpi_dir')}, config: {vla.get('train_config')}): "
+                            f"{' '.join(ob.launch_command(vla, checkpoint, port))}")
                 sp = ob.launch_server(vla, checkpoint, int(port), log_path=out / "policy_server.log")
                 job.procs.append(sp)
                 server = f"127.0.0.1:{port}"

@@ -297,6 +297,102 @@ class OtherVenv(unittest.TestCase):
         self.assertEqual(argv[0], str(plain / ".venv/bin/python"))
 
 
+FAKE_SSH = """#!/usr/bin/env python3
+import os, subprocess, sys
+a = sys.argv[1:]
+while a and a[0].startswith("-"):
+    flag = a.pop(0)
+    if flag in ("-o", "-L", "-p", "-i", "-J"):
+        a.pop(0)
+host, cmd = a[0], " ".join(a[1:])
+if host == "bad":
+    sys.stderr.write("me@bad: Permission denied (publickey).\\n"); sys.exit(255)
+env = dict(os.environ, HOME=os.environ["FAKE_REMOTE_HOME"])
+sys.exit(subprocess.run(["bash", "-c", cmd], env=env, stdin=sys.stdin).returncode)
+"""
+
+
+class Remote(unittest.TestCase):
+    """Training-server mode over SSH (a fake ssh that runs the command in another HOME)."""
+
+    def setUp(self):
+        import tempfile
+        self.tmp = Path(tempfile.mkdtemp())
+        bin_ = self.tmp / "bin"
+        bin_.mkdir()
+        (bin_ / "ssh").write_text(FAKE_SSH)
+        (bin_ / "ssh").chmod(0o755)
+        self.home = self.tmp / "remote_home"
+        op = self.home / "openpi_wuji"
+        cfg = op / "src/openpi/training"
+        cfg.mkdir(parents=True)
+        (op / "src/openpi/__init__.py").write_text("")
+        (cfg / "__init__.py").write_text("")
+        (cfg / "config.py").write_text("class M: action_horizon = 50; action_dim = 60; pi05 = True\n"
+                                       "class D: repo_id = 'x'\nclass C: model = M(); data = D()\n"
+                                       "_CONFIGS_DICT = {'wuji_60d': C()}\n")
+        ck = op / "checkpoints/wuji_60d/exp/30000"
+        (ck / "params").mkdir(parents=True)
+        (ck / "assets/rby1").mkdir(parents=True)
+        (ck / "assets/rby1/norm_stats.json").write_text('{"norm_stats": {"state": {"mean": [0, 0]}, "actions": {"mean": [0, 0]}}}')
+        os.symlink(sys.executable, self.home / "py")
+        self.old = {k: os.environ.get(k) for k in ("PATH", "FAKE_REMOTE_HOME")}
+        os.environ["PATH"] = f"{bin_}:{os.environ['PATH']}"
+        os.environ["FAKE_REMOTE_HOME"] = str(self.home)
+        self.vla = {"openpi_dir": "/nonexistent/local", "train_config": "wuji_60d",
+                    "remote": {"enabled": True, "ssh": "me@train", "openpi_dir": "~/openpi_wuji", "python": "~/py", "port": 8123}}
+
+    def tearDown(self):
+        for k, v in self.old.items():
+            if v is None:
+                os.environ.pop(k, None)
+            else:
+                os.environ[k] = v
+
+    def test_configs_ckpts_check(self):
+        from irv.vla import remote
+        r = ob.list_configs(self.vla)
+        self.assertEqual([c["name"] for c in r["configs"]], ["wuji_60d"])
+        self.assertTrue((self.home / ".vla_rl_gui_remote/irv/vla/rtc_server.py").is_file())     # pushed, not installed
+        ck = ob.run_openpi(self.vla, ["ckpts", "checkpoints"], "x")["checkpoints"]
+        self.assertEqual((ck[0]["step"], ck[0]["format"], ck[0]["norm_dims"]["actions"]), ("30000", "jax", 2))
+        info = remote.check(remote.cfg(self.vla))
+        self.assertTrue(any(x.startswith("python:") for x in info["lines"]))
+
+    def test_bad_login_hint(self):
+        from irv.vla import remote
+        v = dict(self.vla, remote=dict(self.vla["remote"], ssh="bad"))
+        with self.assertRaises(RuntimeError) as e:
+            remote.push_code(remote.cfg(v))
+        self.assertIn("ssh-copy-id", str(e.exception))
+
+    def test_server_command(self):
+        from irv.vla import remote
+        argv = remote.server_command(remote.cfg(self.vla), ob.server_args(self.vla, "~/openpi_wuji/checkpoints/x/1"), 8000)
+        self.assertEqual(argv[0], "ssh")
+        self.assertIn("8000:127.0.0.1:8123", argv)
+        self.assertIn("-tt", argv)
+        self.assertIn('"$HOME"/openpi_wuji/checkpoints/x/1', argv[-1])
+        self.assertIn("--host 127.0.0.1 --port 8123", argv[-1])
+
+    def test_wait_ready(self):
+        import subprocess
+        from irv.vla import remote
+        log = self.tmp / "s.log"
+        with open(log, "wb") as f:
+            p = subprocess.Popen(["bash", "-c", "sleep 0.3; echo 'RTC SERVER READY on 127.0.0.1:1'; sleep 5"], stdout=f)
+        try:
+            self.assertIs(remote.wait_ready(p, log, wait_s=10), p)
+        finally:
+            p.kill()
+            p.wait()
+        with open(log, "wb") as f:
+            p = subprocess.Popen(["bash", "-c", "echo boom; exit 3"], stdout=f)
+        with self.assertRaises(RuntimeError) as e:
+            remote.wait_ready(p, log, wait_s=10)
+        self.assertIn("boom", str(e.exception))
+
+
 class ConfigMigration(unittest.TestCase):
     def test_old_launch_cmd_becomes_builtin(self):
         import json
