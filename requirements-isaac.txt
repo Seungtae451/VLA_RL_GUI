@@ -1,0 +1,4 @@
+openpi-client==0.1.0
+websockets==17.4
+msgpack==1.2.4
+typing-extensions==4.16.0

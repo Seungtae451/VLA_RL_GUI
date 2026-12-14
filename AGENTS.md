@@ -5,9 +5,9 @@ Never run `sudo`; never ask for or write the Anthropic key (the person types it 
 
 1. Find Real_to_sim: this repository must sit next to it (`<parent>/Real_to_sim`, `<parent>/VLA_RL_GUI`).
    If it is missing, follow https://github.com/Seungtae451/Real_to_sim/blob/main/AGENTS.md first.
-2. `bash scripts/setup.sh` (company network: `PYPI_MIRROR=... bash scripts/setup.sh`). Success: `pxr ...` printed and tests OK.
-3. Pi0.5: if the person has an openpi checkout, nothing to do (set `openpi 폴더` in step 4 of the GUI). Otherwise
-   `bash scripts/setup.sh --openpi` (clones openpi to ~/openpi, `uv sync`, installs openpi-client into Isaac's python).
+2. `bash scripts/setup.sh`. No PyPI or mirror needed: wheels are in `wheels/`, uv and Python 3.12 come from Real_to_sim. Success: `pxr ...` printed and tests OK.
+3. Pi0.5: use the person's existing openpi checkout (set `openpi 폴더` in step 4 of the GUI). setup.sh already put
+   openpi-client into Isaac's python from `wheels/isaac/`. Do not run `uv sync` for openpi without asking (it needs PyPI).
 4. Start: `tmux new-session -d -s vlarl "bash scripts/run_gui.sh --no-browser"`; check `curl -s 127.0.0.1:7890/api/state | head -c 200`.
    Over SSH, give the person: `ssh -N -L 7890:127.0.0.1:7890 <user>@<server>` then http://localhost:7890/.
 5. Report what you verified, and the Isaac runtime shown in the GUI header (`Isaac: isaac62 | local | docker`).

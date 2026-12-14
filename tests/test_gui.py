@@ -37,6 +37,9 @@ os.environ["CLAUDE_BIN"] = str(FAKE_CLAUDE)
 os.environ["FAKE_LOG"] = str(TMP / "claude_calls.log")
 
 import fakes  # noqa: E402
+from irv import paths as _paths  # noqa: E402
+
+_paths.DATA, _paths.CACHE = Path(os.environ["IRV_DATA"]), Path(os.environ["IRV_CACHE"])   # irv may be imported already
 
 r2s = TMP / "Real_to_sim"
 real_urdf = ROOT.parent / "Real_to_sim/robots/rby1_dg5f"

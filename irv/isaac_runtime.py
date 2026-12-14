@@ -77,7 +77,9 @@ def command(script, args, settings, gpus="all"):
                "-e", "ACCEPT_EULA=Y", "-e", "OMNI_KIT_ACCEPT_EULA=YES", "-e", "PYTHONUNBUFFERED=1",
                "-u", f"{os.getuid()}:{os.getgid()}", "-e", "HOME=/tmp",
                *mounts, "-w", str(ROOT), "--entrypoint", "bash", rt["image"], "-lc",
-               "/workspace/isaaclab/isaaclab.sh -p -m pip install -q websockets msgpack >/dev/null 2>&1; "
+               # openpi-client from this repository's wheels/isaac: no network inside the container
+               f"/workspace/isaaclab/isaaclab.sh -p -m pip install -q --no-index --no-deps --find-links {_q(ROOT / 'wheels/isaac')} "
+               f"-r {_q(ROOT / 'requirements-isaac.txt')} >/dev/null 2>&1; "
                + " ".join(["/workspace/isaaclab/isaaclab.sh", "-p", _q(script)] + [_q(a) for a in args])]
         return cmd, env, rt
     raise RuntimeError("Isaac Lab을 찾지 못했습니다. Real_to_sim에서 Isaac Sim을 설치하거나 (setup.sh --isaac62 / --isaac), "

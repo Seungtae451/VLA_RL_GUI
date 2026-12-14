@@ -17,13 +17,23 @@ Real_to_sim과 **같은 위치에 나란히** 둡니다. 이 GUI가 옆 폴더�
 ```
 
 ```bash
-cd 작업폴더            # Real_to_sim이 있는 곳
+cd 작업폴더            # Real_to_sim이 있는 곳 (Real_to_sim의 setup.sh를 먼저 한 번 실행해 두세요)
 git clone https://github.com/Seungtae451/VLA_RL_GUI.git
 cd VLA_RL_GUI
-bash scripts/setup.sh                  # GUI + 장면 편집 (.venv: usd-core, Pillow)
-bash scripts/setup.sh --openpi         # (Pi0.5 서버가 아직 없으면) ~/openpi clone + uv sync + Isaac python에 openpi-client
+bash scripts/setup.sh                  # 미러·인터넷 없이 설치 (필요한 것은 전부 GitHub clone으로 받음)
 bash scripts/run_gui.sh                # http://127.0.0.1:7890/
 ```
+
+**미러 주소가 필요 없습니다.** setup은 PyPI에 가지 않습니다:
+
+| 필요한 것 | 어디서 |
+|---|---|
+| usd-core, Pillow, numpy (GUI용 `.venv`) | 이 저장소 `wheels/gui/` (SHA256 확인, `--offline --no-index`) |
+| openpi-client, websockets, msgpack (Isaac Sim python이 Pi0.5 서버와 통신) | 이 저장소 `wheels/isaac/` (Python 3.11 / 3.12) → Real_to_sim의 `envs/isaac62`, 로컬 Isaac Lab, docker 안 모두 오프라인 설치 |
+| uv, Python 3.12 | 옆의 Real_to_sim (`.tools/bin/uv`, `wheels/tools/uv-*.whl`, Real_to_sim이 만든 3.12) |
+| Pi0.5 서버 환경 (openpi + JAX) | Pi0.5를 학습한 **기존 openpi 폴더**를 그대로 씀 (`uv run --no-sync`라 실행할 때 네트워크를 쓰지 않음). JAX/CUDA가 수 GB라 저장소에 담을 수 없습니다. |
+
+Real_to_sim이 다른 곳에 있으면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/setup.sh`, Isaac Lab을 직접 설치했다면 `ISAACLAB_ROOT=/path/IsaacLab bash scripts/setup.sh`.
 
 원격 서버라면 내 PC에서 `ssh -N -L 7890:127.0.0.1:7890 <사용자>@<서버>` 후 `http://localhost:7890/`. 다른 폴더 이름이면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/run_gui.sh`.
 
@@ -75,7 +85,8 @@ Real_to_sim과 같은 방식(`claude` CLI, API 키 / 구독 토큰 / `claude aut
 
 - openpi 형식 학습 스텝 폴더 (`<checkpoints>/<config>/<exp>/<step>/`에 `params/` 또는 `model.safetensors`).
 - **openpi train config 이름**과 **state 관절 순서**가 학습 때와 같아야 합니다. 기본은 Real_to_sim 상위 프로젝트의 `pi05_pick_place`(오른팔 7 + 오른손 관절)와 같은 배치입니다. 다르면 4단계 화면의 `state 관절 순서`, `이미지 키 → 카메라`, `액션 방식(absolute/delta)`을 맞추세요.
-- 서버 실행 명령은 화면에서 바꿀 수 있습니다 (기본: `uv run scripts/serve_policy.py ... policy:checkpoint --policy.config=... --policy.dir=...`).
+- openpi는 pi0.5 토크나이저를 처음 한 번 `~/.cache/openpi`에 받습니다. 그 서버에서 openpi를 이미 돌려 봤다면 캐시가 있어 네트워크가 필요 없습니다.
+- 서버 실행 명령은 화면에서 바꿀 수 있습니다 (기본: `uv run --no-sync scripts/serve_policy.py ... policy:checkpoint --policy.config=... --policy.dir=...`).
 
 ## Isaac 실행 방식
 

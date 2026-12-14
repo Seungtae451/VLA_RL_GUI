@@ -72,7 +72,7 @@
     "checkpoint_roots": ["~/openpi/checkpoints", "../openpi/checkpoints", "../Real_to_sim/real2worlds2real/real2sim/outputs/openpi"],
     "openpi_dir": "~/openpi",
     "train_config": "pi05_pick_place",
-    "launch_cmd": "cd {openpi_dir} && uv run scripts/serve_policy.py --port {port} policy:checkpoint --policy.config={train_config} --policy.dir={checkpoint}",
+    "launch_cmd": "cd {openpi_dir} && uv run --no-sync scripts/serve_policy.py --port {port} policy:checkpoint --policy.config={train_config} --policy.dir={checkpoint}",
     "prompt": "",
     "state_joints": ["right_arm_0", "right_arm_1", "right_arm_2", "right_arm_3", "right_arm_4", "right_arm_5", "right_arm_6", "^rj_dg_"],
     "image_keys": {"observation/image": "head", "observation/wrist_image": "wrist"},
