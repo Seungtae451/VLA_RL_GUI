@@ -1,0 +1,282 @@
+"""Load the person's openpi code + checkpoint the same way Seungtae451/pi0.5_analyzer does.
+
+Runs inside the person's openpi virtualenv (<openpi>/.venv/bin/python, cwd = openpi folder), so their own (e.g. the
+60-D wuji) configs, transforms and model code are used. Nothing here imports openpi at module level.
+
+  load_train_config("pi05_my_robot")             openpi's registered config (training.config.get_config)
+  load_train_config("path/to/file.py:VAR")       a TrainConfig defined in a file (default variable CONFIG)
+  resolve_norm_stats(cfg, data_config, ckpt)     norm stats in the order openpi itself would find them
+  install_offline_guard(tokenizer, roots)        no internet needed (PaliGemma tokenizer / gs:// assets)
+  create_policy(config, checkpoint, ...)         policy_config.create_trained_policy with the above
+"""
+from __future__ import annotations
+
+import importlib.util
+import json
+import os
+import pathlib
+import sys
+import time
+
+REPO = pathlib.Path(__file__).resolve().parents[2]
+
+
+def log(msg: str) -> None:
+    print(f"[{time.strftime('%H:%M:%S')}] {msg}", flush=True)
+
+
+def load_train_config(spec: str):
+    """`pi05_my_robot` -> openpi's registered config; `path/to/file.py:VAR` -> a TrainConfig defined in a file."""
+    spec = spec.strip()
+    if ".py:" in spec or spec.endswith(".py"):
+        path, _, var = spec.partition(":")
+        p = pathlib.Path(path).expanduser().resolve()
+        mod_spec = importlib.util.spec_from_file_location(f"_pi05_cfg_{abs(hash(p))}", p)
+        mod = importlib.util.module_from_spec(mod_spec)
+        sys.path.insert(0, str(p.parent))
+        mod_spec.loader.exec_module(mod)
+        return getattr(mod, var or "CONFIG")
+    from openpi.training import config as _config
+
+    return _config.get_config(spec)
+
+
+def list_configs() -> dict:
+    """Registered TrainConfig names (+ model / repo_id / horizon / action_dim), like pi0.5_analyzer's info.py."""
+    from openpi.training import config as _config
+
+    out = []
+    for name, c in getattr(_config, "_CONFIGS_DICT", {}).items():
+        m = c.model
+        repo = getattr(c.data, "repo_id", None)
+        out.append({"name": name, "model": type(m).__name__, "pi05": bool(getattr(m, "pi05", False)),
+                    "action_horizon": getattr(m, "action_horizon", None), "action_dim": getattr(m, "action_dim", None),
+                    "repo_id": repo if isinstance(repo, str) else None})
+    return {"python": sys.executable, "configs": out}
+
+
+def resolve_norm_stats(cfg, data_config, ckpt: pathlib.Path):
+    """1. <ckpt>/assets/<asset_id>/norm_stats.json (what serve_policy uses)  2. the only norm_stats.json under
+    <ckpt>/assets/ (asset_id in the config differs)  3. the config's own assets (openpi/assets/<config>/<asset_id>)."""
+    from openpi.shared import normalize
+
+    asset_id = data_config.asset_id
+    tried = []
+    if asset_id:
+        p = ckpt / "assets" / asset_id
+        tried.append(str(p / "norm_stats.json"))
+        if (p / "norm_stats.json").is_file():
+            log(f"norm stats: 체크포인트 {p}/norm_stats.json")
+            return normalize.load(p), f"checkpoint:{asset_id}"
+    found = sorted((ckpt / "assets").glob("**/norm_stats.json")) if (ckpt / "assets").is_dir() else []
+    if len(found) == 1:
+        rel = found[0].parent.relative_to(ckpt / "assets")
+        log(f"norm stats: 체크포인트 assets/{rel} 사용 (config 의 asset_id '{asset_id}' 와 이름이 다름)")
+        return normalize.load(found[0].parent), f"checkpoint:{rel}"
+    if len(found) > 1:
+        names = ", ".join(str(f.parent.relative_to(ckpt / "assets")) for f in found)
+        raise SystemExit(f"NORMSTATS: 체크포인트 assets/ 에 norm stats 가 여러 개({names})인데 config 의 asset_id "
+                         f"'{asset_id}' 와 맞는 것이 없습니다. config 를 확인하세요.")
+    if data_config.norm_stats:
+        src = pathlib.Path(cfg.assets_dirs) / (asset_id or "")
+        log(f"norm stats: 체크포인트에 없어서 openpi assets 폴더의 것을 씁니다 ({src})")
+        return data_config.norm_stats, f"openpi-assets:{src}"
+    tried.append(str(pathlib.Path(cfg.assets_dirs) / (asset_id or "?") / "norm_stats.json"))
+    raise SystemExit("NORMSTATS: norm stats 를 찾지 못했습니다. 찾아본 곳: " + " , ".join(tried) +
+                     " . 학습한 PC 의 체크포인트 assets/ 폴더를 같이 복사했는지 확인하세요.")
+
+
+TOKENIZER_URL = "gs://big_vision/paligemma_tokenizer.model"
+
+
+def find_tokenizer(extra_roots=()) -> pathlib.Path | None:
+    """paligemma_tokenizer.model: openpi's cache, folders near the checkpoint, the pi0.5_analyzer copy next to us."""
+    roots = [os.environ.get("OPENPI_DATA_HOME", ""), "~/.cache/openpi", *extra_roots,
+             str(REPO.parent / "pi0.5_analyzer" / "third_party" / "paligemma"),
+             str(REPO.parent / "pi05_analyzer" / "third_party" / "paligemma")]
+    for r in roots:
+        if not r:
+            continue
+        base = pathlib.Path(r).expanduser()
+        for cand in (base / "big_vision" / "paligemma_tokenizer.model", base / "paligemma_tokenizer.model"):
+            if cand.is_file():
+                return cand.resolve()
+    return None
+
+
+def install_offline_guard(tokenizer: str = "", search_roots=()) -> None:
+    """openpi without internet: tokenizer from a local file, gs://openpi-assets norm stats skipped (the checkpoint's
+    own are used), any other missing gs:// file stops with a clear message instead of a network error."""
+    from openpi.shared import download
+
+    orig = download.maybe_download
+    tok = pathlib.Path(tokenizer).expanduser().resolve() if tokenizer else find_tokenizer(search_roots)
+
+    def cached(url: str) -> pathlib.Path | None:
+        from urllib.parse import urlparse
+
+        u = urlparse(url)
+        p = download.get_cache_dir() / u.netloc / u.path.strip("/")
+        return p if p.exists() else None
+
+    def guarded(url, *args, **kwargs):
+        url_s = str(url)
+        if not url_s.startswith(("gs://", "s3://", "http://", "https://")):
+            return orig(url, *args, **kwargs)
+        if url_s == TOKENIZER_URL:
+            if tok is not None and tok.is_file():
+                return tok
+            hit = cached(url_s)
+            if hit is not None:
+                return hit
+            raise SystemExit("OFFLINE: PaliGemma 토크나이저(paligemma_tokenizer.model)가 없습니다. 학습한 PC 의 "
+                             "~/.cache/openpi/big_vision/paligemma_tokenizer.model 을 같은 경로에 복사하거나 GUI 의 "
+                             "'토크나이저 파일' 칸에 그 파일 경로를 넣으세요.")
+        hit = cached(url_s)
+        if hit is not None:
+            return hit
+        if "/assets/" in url_s or url_s.rstrip("/").endswith("/assets"):
+            log(f"(참고) config 가 가리키는 {url_s} 는 받지 않습니다. norm stats 는 체크포인트 안에서 찾습니다.")
+            raise FileNotFoundError(url_s)
+        raise SystemExit(f"OFFLINE: openpi 가 {url_s} 를 내려받으려 했지만 인터넷에 나갈 수 없습니다. "
+                         f"다른 PC 에서 받아 {download.get_cache_dir()} 아래 같은 경로에 두세요.")
+
+    download.maybe_download = guarded
+    log(f"오프라인 모드: 토크나이저 = {tok if tok else '(openpi 캐시)' if cached(TOKENIZER_URL) else '없음'}")
+
+
+def create_policy(config: str, checkpoint: str, *, tokenizer: str = "", online: bool = False, num_steps: int = 10,
+                  default_prompt: str | None = None):
+    """(policy, train_config, facts) built like serve_policy / pi0.5_analyzer's open-loop test."""
+    from openpi.policies import policy_config
+
+    ckpt = pathlib.Path(checkpoint).expanduser().resolve()
+    if ckpt.name == "params" and not (ckpt / "params").exists():
+        ckpt = ckpt.parent
+    if not online:
+        install_offline_guard(tokenizer, [str(ckpt), str(ckpt.parent), str(ckpt.parent.parent), str(pathlib.Path.cwd())])
+    cfg = load_train_config(config)
+    data_config = cfg.data.create(cfg.assets_dirs, cfg.model)
+    norm_stats, ns_source = resolve_norm_stats(cfg, data_config, ckpt)
+    log(f"config={getattr(cfg, 'name', config)}  model={type(cfg.model).__name__} pi05={getattr(cfg.model, 'pi05', '?')}  "
+        f"H={cfg.model.action_horizon}  action_dim={cfg.model.action_dim}")
+    log("정책 로드 중 ...")
+    t0 = time.time()
+    policy = policy_config.create_trained_policy(cfg, ckpt, norm_stats=norm_stats, default_prompt=default_prompt,
+                                                 sample_kwargs={"num_steps": num_steps})
+    log(f"정책 로드 {time.time() - t0:.1f}s")
+    dims = {k: len(getattr(v, "mean", []) if not isinstance(v, dict) else v.get("mean", [])) for k, v in norm_stats.items()}
+    facts = {"config": getattr(cfg, "name", config), "checkpoint": str(ckpt), "norm_stats_source": ns_source,
+             "norm_dims": dims, "action_horizon": int(cfg.model.action_horizon),
+             "model_action_dim": int(cfg.model.action_dim), "asset_id": data_config.asset_id,
+             "repo_id": data_config.repo_id if isinstance(data_config.repo_id, str) else None}
+    return policy, cfg, facts
+
+
+def _flatten(tree, prefix=()):
+    """RepackTransform structure -> [(policy key path tuple, dataset key)]."""
+    out = []
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            out += _flatten(v, prefix + (str(k),))
+    elif isinstance(tree, str):
+        out.append((prefix, tree))
+    return out
+
+
+def lerobot_root(repo_id: str, dataset: str = "") -> pathlib.Path | None:
+    """Where the training dataset lives: the given folder, $HF_LEROBOT_HOME/<repo_id>, ~/.cache/huggingface/lerobot/<repo_id>."""
+    cands = []
+    if dataset:
+        cands.append(pathlib.Path(dataset).expanduser())
+    if repo_id:
+        for base in (os.environ.get("HF_LEROBOT_HOME", ""),
+                     os.path.join(os.environ.get("HF_HOME", ""), "lerobot") if os.environ.get("HF_HOME") else "",
+                     "~/.cache/huggingface/lerobot"):
+            if base:
+                cands.append(pathlib.Path(base).expanduser() / repo_id)
+    for c in cands:
+        if (c / "meta" / "info.json").is_file():
+            return c.resolve()
+    return None
+
+
+def _names(feat):
+    n = (feat or {}).get("names")
+    if isinstance(n, dict):            # {"motors": [...]} (lerobot v2) or {"axes": [...]}
+        n = next((v for v in n.values() if isinstance(v, list)), None)
+    if isinstance(n, list) and n and all(isinstance(x, str) for x in n):
+        return n
+    return None
+
+
+def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
+    """Everything the simulator needs to feed this policy, read from the training setup itself:
+    the policy's input keys (from the config's repack transform: dataset key -> policy key), the dataset's state /
+    action names, camera keys and sizes, fps and task text (LeRobot meta/), horizon, action dim, norm stats dims."""
+    if not os.environ.get("IRV_OPENPI_ONLINE"):
+        install_offline_guard(os.environ.get("IRV_TOKENIZER", ""), [checkpoint] if checkpoint else [])
+    cfg = load_train_config(config)
+    data_config = cfg.data.create(cfg.assets_dirs, cfg.model)
+    repo_id = data_config.repo_id if isinstance(data_config.repo_id, str) else None
+    pairs = []
+    for t in data_config.repack_transforms.inputs:
+        if hasattr(t, "structure"):
+            pairs += _flatten(t.structure)
+    root = lerobot_root(repo_id or "", dataset)
+    info, tasks = {}, []
+    if root:
+        info = json.loads((root / "meta" / "info.json").read_text())
+        for fn in ("tasks.jsonl",):
+            f = root / "meta" / fn
+            if f.is_file():
+                tasks = [json.loads(x).get("task", "") for x in f.read_text().splitlines() if x.strip()]
+    feats = info.get("features", {})
+    ds_keys = set(feats)
+    state_src = next((d for p, d in pairs if p[-1] in ("state", "observation/state") or d == "observation.state"), None)
+    action_src = next((d for p, d in pairs if p[-1] in ("actions", "action")), None)
+    if not state_src and "observation.state" in feats:
+        state_src = "observation.state"
+    if not action_src:
+        action_src = next((k for k in data_config.action_sequence_keys if k in feats), "action" if "action" in feats else None)
+    state_key = next(("::".join(p) for p, d in pairs if d == state_src), "state" if pairs else "observation/state")
+    images = []
+    for p, d in pairs:
+        f = feats.get(d, {})
+        if f.get("dtype") in ("video", "image") or "image" in d:
+            shp = f.get("shape") or []
+            hw = [int(shp[0]), int(shp[1])] if len(shp) == 3 and shp[-1] in (1, 3) else ([int(shp[1]), int(shp[2])] if len(shp) == 3 else None)
+            images.append({"policy_key": "::".join(p), "dataset_key": d, "hw": hw})
+    if not pairs and feats:           # no repack transform: the policy reads dataset keys directly
+        images = [{"policy_key": k, "dataset_key": k, "hw": None} for k, f in feats.items() if f.get("dtype") in ("video", "image")]
+    tnames = [type(t).__name__ for t in data_config.data_transforms.inputs]
+    onames = [type(t).__name__ for t in data_config.data_transforms.outputs]
+    out = {"config": getattr(cfg, "name", config), "repo_id": repo_id, "dataset": str(root) if root else None,
+           "dataset_keys": sorted(ds_keys), "repack": [["::".join(p), d] for p, d in pairs],
+           "state": {"dataset_key": state_src, "policy_key": state_key, "names": _names(feats.get(state_src)),
+                     "dim": (feats.get(state_src, {}).get("shape") or [None])[0]},
+           "action": {"dataset_key": action_src, "names": _names(feats.get(action_src)),
+                      "dim": (feats.get(action_src, {}).get("shape") or [None])[0]},
+           "images": images, "fps": info.get("fps"), "tasks": tasks[:20], "robot_type": info.get("robot_type"),
+           "action_horizon": int(cfg.model.action_horizon), "model_action_dim": int(cfg.model.action_dim),
+           "data_inputs": tnames, "data_outputs": onames,
+           "delta_actions": "DeltaActions" in tnames, "prompt_from_task": bool(getattr(data_config, "prompt_from_task", False))}
+    if checkpoint:
+        ckpt = pathlib.Path(checkpoint).expanduser()
+        ns = sorted((ckpt / "assets").glob("**/norm_stats.json")) if (ckpt / "assets").is_dir() else []
+        if ns:
+            d = json.loads(ns[0].read_text())
+            d = d.get("norm_stats", d)
+            out["norm_dims"] = {k: len(v.get("mean", [])) for k, v in d.items()}
+    return out
+
+
+if __name__ == "__main__":
+    # python openpi_load.py                          -> registered configs (the GUI's "목록" button)
+    # python openpi_load.py describe CONFIG [CKPT] [DATASET]  -> the training layout (the GUI's "학습 설정에서 읽기")
+    os.environ.setdefault("JAX_PLATFORMS", "cpu")
+    if len(sys.argv) > 2 and sys.argv[1] == "describe":
+        a = sys.argv[2:] + ["", ""]
+        print("JSON " + json.dumps(describe(a[0], a[1], a[2]), ensure_ascii=False, default=str))
+    else:
+        print("JSON " + json.dumps(list_configs(), ensure_ascii=False))

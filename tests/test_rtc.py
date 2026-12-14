@@ -1,0 +1,246 @@
+"""Real-time chunking client logic, viewer camera, config migration (numpy only, no Isaac / openpi)."""
+import math
+import re
+import sys
+import time
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+from irv import config, viewcam  # noqa: E402
+from irv.vla import openpi_bridge as ob  # noqa: E402
+from irv.vla.rtc import ChunkRunner, guidance_weight, prefix_weights  # noqa: E402
+
+
+class Weights(unittest.TestCase):
+    def test_shape_and_regions(self):
+        w = prefix_weights(3, 8, 10, "exp")
+        self.assertEqual(w.shape, (10,))
+        np.testing.assert_allclose(w[:3], 1.0)
+        self.assertTrue(np.all(np.diff(w[2:8]) <= 0))
+        np.testing.assert_allclose(w[8:], 0.0)
+        self.assertTrue(0 < w[3] < 1)
+
+    def test_schedules(self):
+        np.testing.assert_allclose(prefix_weights(2, 6, 8, "zeros"), [1, 1, 0, 0, 0, 0, 0, 0])
+        np.testing.assert_allclose(prefix_weights(2, 6, 8, "ones"), [1, 1, 1, 1, 1, 1, 0, 0])
+        lin = prefix_weights(2, 6, 8, "linear")
+        self.assertTrue(np.all(lin >= prefix_weights(2, 6, 8, "exp") - 1e-6))
+        with self.assertRaises(ValueError):
+            prefix_weights(1, 2, 3, "nope")
+
+    def test_delay_larger_than_overlap(self):
+        w = prefix_weights(9, 4, 10, "exp")
+        np.testing.assert_allclose(w, [1, 1, 1, 1, 0, 0, 0, 0, 0, 0])
+
+    def test_guidance_weight(self):
+        self.assertEqual(guidance_weight(1.0, 5.0), 5.0)              # pure noise: clipped
+        self.assertLess(guidance_weight(0.1, 100.0), guidance_weight(0.9, 100.0))
+        t = 0.5
+        self.assertAlmostEqual(guidance_weight(t, 100.0), (t / (1 - t)) * ((1 - t) ** 2 + t ** 2) / t ** 2)
+
+
+def make_server(H=10, D=2):
+    """Fake policy: chunk k = rows [1000k + j], remembers every (prev, d, s) it was given."""
+    calls = []
+
+    def infer(prev, d, s):
+        k = len(calls)
+        calls.append((None if prev is None else np.array(prev), d, s))
+        return np.stack([np.full(D, 1000 * k + j, np.float32) for j in range(H)])
+    return infer, calls
+
+
+class Runner(unittest.TestCase):
+    def test_naive(self):
+        infer, calls = make_server()
+        r = ChunkRunner(infer, mode="naive", action_steps=4)
+        acts = [r.step(lambda: None)[0] for _ in range(10)]
+        self.assertEqual(acts, [0, 1, 2, 3, 1000, 1001, 1002, 1003, 2000, 2001])
+        self.assertTrue(all(c[0] is None for c in calls))
+
+    def test_rtc_simulated_alignment(self):
+        infer, calls = make_server(H=10)
+        r = ChunkRunner(infer, mode="rtc", min_exec=4, delay_steps=2, timing="simulated")
+        acts = [r.step(lambda: None)[0] for _ in range(12)]
+        # chunk 0: 0..3 executed, inference at s=4 with d=2, old 4,5 run during the delay, then new chunk from index 2
+        self.assertEqual(acts[:8], [0, 1, 2, 3, 4, 5, 1002, 1003])
+        prev, d, s = calls[1]
+        self.assertEqual((d, s), (2, 4))
+        np.testing.assert_allclose(prev[:, 0], np.arange(4, 10))   # prev[i] <-> new[i]
+        # next: s_max(d, s_min)=4 steps into chunk 1 counted from its own index 0 -> idx 4 -> after 2 more steps
+        self.assertEqual(calls[2][2], 4)
+        self.assertEqual(acts[8:12], [1004, 1005, 2002, 2003])
+
+    def test_rtc_auto_delay(self):
+        H = 10
+
+        def slow(prev, d, s):
+            time.sleep(0.05)
+            return np.zeros((H, 1), np.float32)
+        r = ChunkRunner(slow, mode="rtc", min_exec=3, delay_steps="auto", timing="simulated", control_hz=60)
+        for _ in range(8):
+            r.step(lambda: None)
+        self.assertGreaterEqual(r.delay, 3)                       # 50 ms x 60 Hz = 3 steps
+        self.assertTrue(any(x["rtc"] and x["delay"] >= 3 for x in r.log))
+
+    def test_rtc_realtime(self):
+        infer, calls = make_server(H=12)
+
+        def slow(prev, d, s):
+            time.sleep(0.03)
+            return infer(prev, d, s)
+        r = ChunkRunner(slow, mode="rtc", min_exec=3, delay_steps=1, timing="realtime", initial_delay=1)
+        acts = []
+        for _ in range(30):
+            acts.append(r.step(lambda: None)[0])
+            time.sleep(0.01)
+        r.wait()
+        self.assertGreaterEqual(len(calls), 3)
+        # monotone inside a chunk, switches land at index = real delay of the new chunk
+        for x in r.log[1:]:
+            self.assertGreaterEqual(x["delay"], 1)
+        self.assertTrue(any(a >= 1000 for a in acts))
+
+    def test_exec_horizon_bounds(self):
+        infer, _ = make_server(H=6)
+        r = ChunkRunner(infer, mode="rtc", min_exec=5, delay_steps=4, timing="simulated")
+        r.step(lambda: None)
+        self.assertLessEqual(r._exec_horizon(6) + min(r.delay, 6), 6 + r.delay)
+        self.assertGreaterEqual(r._exec_horizon(6), 1)
+
+
+class Targets(unittest.TestCase):
+    def test_roundtrip_delta(self):
+        state = np.array([1.0, 2.0, 3.0], np.float32)
+        chunk = np.arange(12, dtype=np.float32).reshape(4, 3)
+        t = ob.chunk_to_targets(chunk, state, "delta")
+        np.testing.assert_allclose(ob.targets_to_chunk(t, state, "delta"), chunk)
+        np.testing.assert_allclose(ob.chunk_to_targets(chunk, state, "absolute"), chunk)
+
+    def test_dims(self):
+        state = np.zeros(60, np.float32)
+        chunk = np.ones((5, 64), np.float32)
+        self.assertEqual(ob.chunk_to_targets(chunk, state, dims=60).shape, (5, 60))
+
+    def test_launch_command_builtin(self):
+        import tempfile
+        d = Path(tempfile.mkdtemp())
+        (d / ".venv/bin").mkdir(parents=True)
+        (d / ".venv/bin/python").write_text("")
+        vla = {"openpi_dir": str(d), "train_config": "pi05_rby1_60", "launch_cmd": "",
+               "rtc": {"num_steps": 8, "beta": 4.0, "schedule": "linear"}}
+        argv = ob.launch_command(vla, "/ck/1000", 8001)
+        self.assertEqual(argv[0], str(d / ".venv/bin/python"))
+        self.assertTrue(argv[1].endswith("rtc_server.py"))
+        self.assertIn("pi05_rby1_60", argv)
+        self.assertEqual(argv[argv.index("--schedule") + 1], "linear")
+        vla["launch_cmd"] = "echo {train_config} {port}"
+        self.assertEqual(ob.launch_command(vla, "/ck", 1)[:2], ["bash", "-lc"])
+
+
+class ViewCam(unittest.TestCase):
+    def test_look_at(self):
+        r, p, y = viewcam.look_at_rpy_deg([0, 0, 1], [1, 0, 0])
+        self.assertAlmostEqual(p, 45.0)
+        self.assertAlmostEqual(y, 0.0)
+        self.assertAlmostEqual(viewcam.look_at_rpy_deg([0, 0, 0], [0, 1, 0])[2], 90.0)
+
+    def test_auto(self):
+        info = {"bounds": {"table_top_z": 0.8, "bin_inner": [[1.0, 0.4, 0.8], [1.2, 0.6, 1.0]]},
+                "build": {"robot": {"xyz": [0, 0, 0]}, "objects": {"orange_box": {"pos": [1.0, -0.2, 0.85]}}}}
+        c = viewcam.resolve({"objects": [{"name": "orange_box", "role": "target"}], "cameras": {}}, info)
+        self.assertEqual(len(c["eye"]), 3)
+        self.assertGreater(c["eye"][2], c["target"][2])
+        self.assertGreater(c["rpy_deg"][1], 0)                   # looks down
+        d = [c["target"][i] - c["eye"][i] for i in range(3)]
+        yaw = math.radians(c["rpy_deg"][2])
+        self.assertGreater(d[0] * math.cos(yaw) + d[1] * math.sin(yaw), 0)
+
+
+URDF = Path(__file__).resolve().parents[2] / "Real_to_sim/robots/rby1_dg5f/rby1_dg5f.urdf"
+
+
+@unittest.skipUnless(URDF.is_file(), "Real_to_sim URDF not next to this repository")
+class Layout(unittest.TestCase):
+    """Joint order / cameras / fps from the training layout (openpi_load.describe output)."""
+
+    def setUp(self):
+        from irv import urdf
+        self.names = [j["name"] for j in urdf.joints(URDF)]
+        order = [n for n in self.names if re.match(r"^(torso_|right_arm_|left_arm_|rj_dg_|lj_dg_)", n)]
+        self.order60 = order
+        self.desc = {
+            "config": "pi05_rby1_60", "repo_id": "me/rby1", "dataset": "/data/rby1", "fps": 30,
+            "tasks": ["put the orange box in the black box"],
+            "state": {"dataset_key": "observation.state", "policy_key": "observation/state",
+                      "names": [f"{n}.pos" for n in order], "dim": 60},
+            "action": {"dataset_key": "action", "names": list(order), "dim": 60},
+            "images": [{"policy_key": "images::cam_high", "dataset_key": "observation.images.head", "hw": [240, 320]},
+                       {"policy_key": "images::cam_left_wrist", "dataset_key": "observation.images.left_wrist", "hw": [240, 320]},
+                       {"policy_key": "images::cam_right_wrist", "dataset_key": "observation.images.right_wrist", "hw": [240, 320]}],
+            "delta_actions": True, "norm_dims": {"state": 60, "actions": 60}}
+
+    def test_60d(self):
+        from irv.vla import layout
+        t, rep, ok = layout.apply(config.default(), self.desc, self.names)
+        self.assertTrue(ok, rep)
+        self.assertEqual(len(t["vla"]["state_joints"]), 60)
+        self.assertEqual(t["vla"]["state_joints"], self.order60)
+        self.assertEqual(t["vla"]["action_joints"], [])               # same as state
+        self.assertEqual(t["vla"]["image_keys"], {"images::cam_high": "head", "images::cam_left_wrist": "wrist_left",
+                                                  "images::cam_right_wrist": "wrist"})
+        self.assertEqual((t["cameras"]["wrist_left"]["parent"], t["cameras"]["head"]["width"]), ("ll_dg_palm", 320))
+        self.assertTrue(t["cameras"]["wrist"]["enabled"])
+        self.assertEqual((t["sim"]["control_hz"], t["sim"]["physics_hz"] % 30), (30, 0))
+        self.assertEqual(t["vla"]["action"], "absolute")
+        self.assertEqual(t["vla"]["prompt"], "put the orange box in the black box")
+
+    def test_unknown_names_keep_settings(self):
+        from irv.vla import layout
+        d = dict(self.desc, state={"dataset_key": "observation.state", "policy_key": "state", "names": None, "dim": 60})
+        base = config.default()
+        t, rep, ok = layout.apply(base, d, self.names)
+        self.assertFalse(ok)
+        self.assertEqual(t["vla"]["state_joints"], base["vla"]["state_joints"])
+        self.assertTrue(any("이름 목록이 없습니다" in r for r in rep))
+
+    def test_nested_keys(self):
+        obs = {}
+        ob.put(obs, "images::cam_high", 1)
+        ob.put(obs, "observation/image", 2)
+        self.assertEqual(obs, {"images": {"cam_high": 1}, "observation/image": 2})
+
+    def test_real_describe_output(self):
+        """Output of openpi_load.py describe on the real pi05_libero config with a small LeRobot meta (see PR)."""
+        import json
+        from irv.vla import layout
+        desc = {"config": "pi05_libero", "dataset": "/tmp/ds", "fps": 30, "tasks": ["t"],
+                "state": {"dataset_key": "state", "policy_key": "observation/state",
+                          "names": ["right_arm_0.pos", "rj_dg_1_1.pos"], "dim": 2},
+                "action": {"dataset_key": "actions", "names": ["right_arm_0", "rj_dg_1_1"], "dim": 2},
+                "images": [{"policy_key": "observation/image", "dataset_key": "image", "hw": [256, 256]},
+                           {"policy_key": "observation/wrist_image", "dataset_key": "wrist_image", "hw": [256, 256]}]}
+        t, rep, ok = layout.apply(config.default(), json.loads(json.dumps(desc)), self.names)
+        self.assertTrue(ok)
+        self.assertEqual(t["vla"]["image_keys"], {"observation/image": "head", "observation/wrist_image": "wrist"})
+        self.assertEqual(t["vla"]["state_joints"], ["right_arm_0", "rj_dg_1_1"])
+
+
+class ConfigMigration(unittest.TestCase):
+    def test_old_launch_cmd_becomes_builtin(self):
+        import json
+        import tempfile
+        f = Path(tempfile.mkdtemp()) / "task.json"
+        f.write_text(json.dumps({"vla": {"launch_cmd": config.OLD_LAUNCH}}))
+        t = config.load(path=f)
+        self.assertEqual(t["vla"]["launch_cmd"], "")
+        self.assertTrue(t["vla"]["rtc"]["enabled"])
+        self.assertIn("viewer", t["cameras"])
+
+
+if __name__ == "__main__":
+    unittest.main()

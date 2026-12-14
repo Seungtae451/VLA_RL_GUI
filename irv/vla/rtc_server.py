@@ -1,0 +1,258 @@
+"""openpi policy server with real-time chunking (RTC). Runs in openpi's own environment (uv, JAX or PyTorch):
+
+    cd <openpi> && .venv/bin/python <VLA_RL_GUI>/irv/vla/rtc_server.py \
+        --config <train config | path/to/file.py:VAR> --checkpoint <ckpt step dir> --port 8000
+
+openpi code and checkpoint are loaded like Seungtae451/pi0.5_analyzer does (irv/vla/openpi_load.py): the person's own
+train config (registered name or file.py:VAR), norm stats from the checkpoint's assets/, offline tokenizer.
+
+Same websocket + msgpack protocol as openpi's scripts/serve_policy.py, so any openpi client works. A request may carry
+an extra "rtc" entry; without it the request is answered exactly like serve_policy.py does:
+
+    obs["rtc"] = {"prev_actions": float32 [L, D]   the not-yet-executed tail of the previous chunk, robot space
+                                                   (what the client executes), prev[i] <-> new chunk[i]
+                  "inference_delay": d,            actions of prev that will run before the new chunk arrives
+                  "start_index": s}                how far into the previous chunk the observation was taken
+
+The previous actions are put through the checkpoint's own input transforms (the training pipeline: repack, robot
+inputs, delta actions, normalisation, padding) as if they were training labels, so the guidance happens in the model's
+action space whatever the robot's 60-D layout is. If those transforms drop "actions" the server falls back to the raw
+model output it produced last time, shifted by start_index.
+
+Sampling is Algorithm 1 of Black et al. 2025 (guided inpainting with PiGDM, soft prefix mask, guidance clip beta),
+written for openpi's time convention (t=1 noise -> t=0 actions, v = noise - actions):
+    x0_hat = x_t - t v(x_t);  err = W * (Y - x0_hat);  g = J^T err (vector-Jacobian product)
+    v' = v - min(beta, c(t)) g;  x_{t+dt} = x_t + dt v'
+"""
+import argparse
+import logging
+import pathlib
+import sys
+import time
+import types
+
+import numpy as np
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+from irv.vla.rtc import guidance_weight, prefix_weights  # noqa: E402  (numpy only)
+
+log = logging.getLogger("rtc_server")
+
+
+# ---------------------------------------------------------------------------------------------------- JAX (pi0 / pi05)
+def jax_sampler(model, num_steps, beta):
+    import einops
+    import jax
+    import jax.numpy as jnp
+    from openpi.models import model as _model
+    from openpi.models.pi0 import make_attn_mask
+    from openpi.shared import nnx_utils
+
+    def rtc_sample(self, rng, observation, prev, weights):
+        """prev [b, H, A] (model space), weights [b, H, A] -> actions [b, H, A]."""
+        observation = _model.preprocess_observation(None, observation, train=False)
+        dt = -1.0 / num_steps
+        b = observation.state.shape[0]
+        noise = jax.random.normal(rng, (b, self.action_horizon, self.action_dim))
+        prefix_tokens, prefix_mask, prefix_ar_mask = self.embed_prefix(observation)
+        positions = jnp.cumsum(prefix_mask, axis=1) - 1
+        _, kv_cache = self.PaliGemma.llm([prefix_tokens, None], mask=make_attn_mask(prefix_mask, prefix_ar_mask),
+                                         positions=positions)
+
+        def velocity(x_t, time):
+            suffix_tokens, suffix_mask, suffix_ar_mask, adarms_cond = self.embed_suffix(
+                observation, x_t, jnp.broadcast_to(time, b))
+            suffix_attn = make_attn_mask(suffix_mask, suffix_ar_mask)
+            prefix_attn = einops.repeat(prefix_mask, "b p -> b s p", s=suffix_tokens.shape[1])
+            full = jnp.concatenate([prefix_attn, suffix_attn], axis=-1)
+            pos = jnp.sum(prefix_mask, axis=-1)[:, None] + jnp.cumsum(suffix_mask, axis=-1) - 1
+            (_, suffix_out), _ = self.PaliGemma.llm([None, suffix_tokens], mask=full, positions=pos, kv_cache=kv_cache,
+                                                    adarms_cond=[None, adarms_cond])
+            return self.action_out_proj(suffix_out[:, -self.action_horizon:])
+
+        def step(carry, _):
+            x_t, time = carry
+
+            def denoise(x):
+                v = velocity(x, time)
+                return x - time * v, v
+            x0_hat, vjp_fn, v_t = jax.vjp(denoise, x_t, has_aux=True)
+            g = vjp_fn((prev - x0_hat) * weights)[0]
+            tau = 1.0 - time
+            inv_r2 = (tau ** 2 + (1 - tau) ** 2) / ((1 - tau) ** 2)
+            c = jnp.nan_to_num((1 - tau) / tau, posinf=beta)
+            w = jnp.minimum(c * inv_r2, beta)
+            return (x_t + dt * (v_t - w * g), time + dt), None
+
+        (x0, _), _ = jax.lax.scan(step, (noise, jnp.float32(1.0)), None, length=num_steps)
+        return x0
+
+    return nnx_utils.module_jit(types.MethodType(rtc_sample, model))
+
+
+# ---------------------------------------------------------------------------------------------------- PyTorch
+def torch_sampler(model, num_steps, beta):
+    import torch
+    from openpi.models_pytorch.pi0_pytorch import make_att_2d_masks
+
+    def rtc_sample(device, observation, prev, weights):
+        self = model
+        bsize = observation.state.shape[0]
+        x_t = self.sample_noise((bsize, self.config.action_horizon, self.config.action_dim), device)
+        with torch.no_grad():
+            images, img_masks, lang_tokens, lang_masks, state = self._preprocess_observation(observation, train=False)
+            prefix_embs, prefix_pad, prefix_att = self.embed_prefix(images, img_masks, lang_tokens, lang_masks)
+            att4 = self._prepare_attention_masks_4d(make_att_2d_masks(prefix_pad, prefix_att))
+            self.paligemma_with_expert.paligemma.language_model.config._attn_implementation = "eager"  # noqa: SLF001
+            _, kv = self.paligemma_with_expert.forward(attention_mask=att4, position_ids=torch.cumsum(prefix_pad, 1) - 1,
+                                                       past_key_values=None, inputs_embeds=[prefix_embs, None],
+                                                       use_cache=True)
+        dt = -1.0 / num_steps
+        t = 1.0
+        for _ in range(num_steps):
+            x = x_t.detach().requires_grad_(True)
+            with torch.enable_grad():
+                v = self.denoise_step(state, prefix_pad, kv, x, torch.full((bsize,), t, device=device))
+                x0_hat = x - t * v
+                (g,) = torch.autograd.grad(x0_hat, x, grad_outputs=(prev - x0_hat.detach()) * weights)
+            w = guidance_weight(t, beta)
+            x_t = (x + dt * (v - w * g)).detach()
+            t += dt
+        return x_t
+
+    return rtc_sample
+
+
+# ---------------------------------------------------------------------------------------------------- policy
+class RTCPolicy:
+    """Wraps openpi's Policy: plain requests go to it unchanged, requests with "rtc" use guided sampling."""
+
+    def __init__(self, policy, num_steps=10, beta=5.0, schedule="exp"):
+        self.p = policy
+        self.schedule = schedule
+        self.beta = float(beta)
+        self.num_steps = int(num_steps)
+        self.torch = bool(policy._is_pytorch_model)
+        m = policy._model
+        self.H = int(m.config.action_horizon if self.torch else m.action_horizon)
+        self.A = int(m.config.action_dim if self.torch else m.action_dim)
+        self.sample = torch_sampler(m, self.num_steps, self.beta) if self.torch else jax_sampler(m, self.num_steps, self.beta)
+        self.last_raw = None
+        self.prefix_source = "?"
+
+    def reset(self):
+        self.last_raw = None
+
+    def _batch(self, x):
+        import jax
+        if self.torch:
+            import torch
+            return jax.tree.map(lambda a: torch.from_numpy(np.array(a)).to(self.p._pytorch_device)[None, ...], x)
+        import jax.numpy as jnp
+        return jax.tree.map(lambda a: jnp.asarray(a)[np.newaxis, ...], x)
+
+    def _run(self, inputs, y=None, w=None):
+        """Model call on transformed inputs (plain openpi sampling when y is None), then the output transforms."""
+        import jax
+        from openpi.models import model as _model
+
+        batch = self._batch(inputs)
+        observation = _model.Observation.from_dict(batch)
+        t0 = time.monotonic()
+        if self.torch:
+            import torch
+            dev = self.p._pytorch_device
+            if y is None:
+                raw = self.p._sample_actions(dev, observation, num_steps=self.num_steps)
+            else:
+                raw = self.sample(dev, observation, torch.from_numpy(y)[None].to(dev), torch.from_numpy(w)[None].to(dev))
+            raw_np = raw[0].detach().float().cpu().numpy()
+            state = np.asarray(batch["state"][0].detach().float().cpu())
+        else:
+            import jax.numpy as jnp
+            self.p._rng, rng = jax.random.split(self.p._rng)
+            if y is None:
+                raw = self.p._sample_actions(rng, observation, num_steps=self.num_steps)
+            else:
+                raw = self.sample(rng, observation, jnp.asarray(y)[None], jnp.asarray(w)[None])
+            raw_np = np.asarray(raw[0], np.float32)
+            state = np.asarray(batch["state"][0])
+        model_ms = (time.monotonic() - t0) * 1000
+        self.last_raw = raw_np
+        out = self.p._output_transform({"state": state, "actions": raw_np})
+        out["policy_timing"] = {"infer_ms": model_ms}
+        return out
+
+    def infer(self, obs):
+        import jax
+
+        rtc = obs.pop("rtc", None)
+        prev = None if not rtc else rtc.get("prev_actions")
+        if prev is None or len(prev) == 0:
+            out = self._run(self.p._input_transform(jax.tree.map(lambda x: x, obs)))
+            out["rtc"] = {"used": False}
+            return out
+        prev = np.asarray(prev, np.float32)
+        L = min(len(prev), self.H)
+        d = int(rtc.get("inference_delay", 0))
+        s = int(rtc.get("start_index", 0))
+        D = prev.shape[1]
+        prev_full = np.concatenate([prev[:L], np.repeat(prev[L - 1:L], self.H - L, axis=0)], axis=0)
+
+        # the previous actions through the training transforms = the model's own action space
+        inputs = self.p._input_transform(jax.tree.map(lambda x: x, {**obs, "actions": prev_full}))
+        y = inputs.pop("actions", None)
+        if y is not None:
+            self.prefix_source = "transforms"
+            y = np.asarray(y, np.float32)[: self.H]
+        elif self.last_raw is not None:
+            self.prefix_source = "last_raw"
+            y = np.concatenate([self.last_raw[s:], np.repeat(self.last_raw[-1:], s, axis=0)], axis=0)[: self.H]
+        else:
+            out = self._run(inputs)
+            out["rtc"] = {"used": False, "why": "no prefix: the input transforms drop actions"}
+            return out
+        A = y.shape[-1]
+        w = prefix_weights(d, L, self.H, self.schedule)[:, None] * (np.arange(A) < min(D, A))[None, :].astype(np.float32)
+        out = self._run(inputs, y, w)
+        out["rtc"] = {"used": True, "delay": d, "overlap": L, "prefix_source": self.prefix_source}
+        return out
+
+    @property
+    def metadata(self):
+        return self.p.metadata
+
+
+def main():
+    ap = argparse.ArgumentParser(description="openpi policy server with real-time chunking (RTC)")
+    ap.add_argument("--config", required=True, help="openpi train config: registered name, or path/to/file.py:VAR")
+    ap.add_argument("--checkpoint", required=True, help="checkpoint step folder (params/ or model.safetensors)")
+    ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--host", default="0.0.0.0")
+    ap.add_argument("--num-steps", type=int, default=10, help="flow-matching steps (openpi default 10)")
+    ap.add_argument("--beta", type=float, default=5.0, help="guidance weight clip (paper: 5)")
+    ap.add_argument("--schedule", default="exp", choices=["exp", "linear", "ones", "zeros"])
+    ap.add_argument("--default-prompt", default=None)
+    ap.add_argument("--tokenizer", default="", help="paligemma_tokenizer.model (empty: openpi cache / pi0.5_analyzer copy)")
+    ap.add_argument("--online", action="store_true", help="let openpi download missing files")
+    a = ap.parse_args()
+    logging.basicConfig(level=logging.INFO, force=True)
+
+    from irv.vla.openpi_load import create_policy
+    from openpi.serving import websocket_policy_server
+
+    policy, _cfg, facts = create_policy(a.config, a.checkpoint, tokenizer=a.tokenizer, online=a.online,
+                                        num_steps=a.num_steps, default_prompt=a.default_prompt)
+    rp = RTCPolicy(policy, a.num_steps, a.beta, a.schedule)
+    meta = dict(policy.metadata or {})
+    meta.update(facts)
+    meta.update(rtc=True, num_steps=a.num_steps, rtc_beta=a.beta, rtc_schedule=a.schedule)
+    print(f"RTC server: H={rp.H} A={rp.A} steps={a.num_steps} beta={a.beta} schedule={a.schedule} "
+          f"norm={facts['norm_dims']}", flush=True)
+    srv = websocket_policy_server.WebsocketPolicyServer(policy=rp, host=a.host, port=a.port, metadata=meta)
+    print(f"RTC SERVER READY on {a.host}:{a.port}", flush=True)
+    srv.serve_forever()
+
+
+if __name__ == "__main__":
+    main()
