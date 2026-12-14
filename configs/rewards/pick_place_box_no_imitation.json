@@ -1,0 +1,18 @@
+{
+  "_doc": "Same task reward without the Pi0.5 imitation term (pure RL, or for the student).",
+  "terms": [
+    {"term": "reach",       "weight": 1.0,  "params": {"std": 0.1}},
+    {"term": "grasp",       "weight": 0.5,  "params": {"near": 0.08}},
+    {"term": "lift",        "weight": 2.0,  "params": {"height": 0.15, "near": 0.10}},
+    {"term": "transport",   "weight": 2.0,  "params": {"std": 0.15, "min_lift": 0.03}},
+    {"term": "above_bin",   "weight": 1.0,  "params": {}},
+    {"term": "in_bin",      "weight": 3.0,  "params": {}},
+    {"term": "release",     "weight": 2.0,  "params": {}},
+    {"term": "success",     "weight": 20.0, "params": {"max_speed": 0.05, "max_closure": 0.3}},
+    {"term": "action_rate", "weight": 0.01, "params": {}},
+    {"term": "joint_vel",   "weight": 0.001,"params": {}},
+    {"term": "drop",        "weight": 5.0,  "params": {"margin": 0.10}}
+  ],
+  "success": {"max_speed": 0.05, "max_closure": 0.3},
+  "drop_margin": 0.10
+}

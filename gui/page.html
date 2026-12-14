@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="ko"><head><meta charset="utf-8"><title>VLA RL GUI</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+:root{--bg:#0d1117;--panel:#141922;--panel2:#1a212c;--line:#252d3a;--text:#e7ebf1;--mute:#8793a6;--acc:#5b9dff;
+--ok:#3fb68b;--warn:#e5a93d;--bad:#ef6a6a;--r:10px;color-scheme:dark}
+*{box-sizing:border-box}[hidden]{display:none!important}
+html,body{height:100%;margin:0;background:var(--bg);color:var(--text);font:14px/1.45 system-ui,-apple-system,"Segoe UI","Noto Sans KR",sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{background:var(--panel2);border:1px solid var(--line);border-radius:8px;padding:6px 12px;cursor:pointer}
+button:hover:not(:disabled){border-color:#3a475a;background:#212a37}button:disabled{opacity:.45;cursor:not-allowed}
+button.primary{background:var(--acc);border-color:var(--acc);color:#06101f;font-weight:600}
+button.danger{border-color:#5a2c2c;color:#f3b0b0}
+input,select,textarea{background:#0f141b;border:1px solid var(--line);border-radius:8px;padding:5px 8px;min-width:0}
+input[type=number]{width:90px}input.w{width:100%}textarea{width:100%;resize:vertical}
+.mono{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px}
+#app{display:grid;grid-template-rows:54px 1fr;height:100%}
+header{display:flex;align-items:center;gap:12px;padding:0 16px;border-bottom:1px solid var(--line);background:var(--panel)}
+header h1{font-size:15px;margin:0}header h1 b{color:var(--acc)}
+#toast{margin-left:auto;color:var(--mute);font-size:13px;max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#toast.err{color:var(--bad)}#toast.good{color:var(--ok)}
+main{display:grid;grid-template-columns:190px minmax(0,1fr) 400px;min-height:0}
+nav{background:var(--panel);border-right:1px solid var(--line);padding:10px 8px;display:flex;flex-direction:column;gap:4px}
+nav button{text-align:left;border-color:transparent;background:transparent}nav button.on{background:#1d2a41;border-color:#2c4a7a}
+nav small{color:var(--mute);display:block;font-size:11px}
+#center{overflow:auto;padding:14px 16px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:var(--r);padding:12px 14px}
+.card h3{margin:0 0 10px;font-size:14px}.card p.hint{color:var(--mute);font-size:12px;margin:4px 0 8px}
+.row{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin:6px 0}
+.row label{color:var(--mute);font-size:12px}
+table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
+th{color:var(--mute);font-weight:500}tr.sel td{background:#16233a}
+.tag{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
+.tag.running{border-color:var(--acc);color:#cfe1ff}.tag.done{border-color:#24624c;color:#9fe0c6}
+.tag.failed{border-color:#6b2f2f;color:#f3b0b0}.tag.ok{border-color:#24624c;color:#9fe0c6}.tag.warn{border-color:#6b5222;color:#f1cf8e}
+aside{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+.h{padding:12px 14px 6px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute)}
+#jobs{overflow:auto;max-height:38%;padding:0 8px}
+.job{padding:6px 8px;border-radius:8px;cursor:pointer;display:flex;gap:6px;align-items:center;justify-content:space-between}
+.job:hover{background:var(--panel2)}.job.on{background:#1d2a41}
+#log{flex:1;overflow:auto;margin:0 8px 8px;background:#0a0e14;border:1px solid var(--line);border-radius:8px;padding:8px;white-space:pre-wrap;font:12px/1.4 ui-monospace,Menlo,monospace}
+.grid3{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.f{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mute)}
+canvas{background:#0a0e14;border:1px solid var(--line);border-radius:6px}
+.grp td{color:var(--acc);font-weight:600;background:#111720}
+</style></head><body>
+<div id="app">
+<header><h1><b>VLA</b> RL GUI</h1><span class="tag" id="rt">Isaac: ?</span><span class="tag" id="cl">Claude 0회</span><span id="toast"></span></header>
+<main>
+<nav id="nav"></nav>
+<div id="center"></div>
+<aside><div class="h">작업</div><div id="jobs"></div><div class="h" id="logh">로그</div><pre id="log"></pre></aside>
+</main></div>
+<script>
+const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+let S=null, TAB='scene', JOB=null, LOGSIZE=0, PICK={};
+const TABS=[['scene','1. 장면','Real_to_sim usdz'],['robot','2. 로봇','초기 좌표 · 관절값'],['objects','3. 물체','주황 상자 등'],
+['vla','4. Pi0.5 추론','체크포인트 테스트'],['rl','5. 강화학습','보상 · teacher/student'],['settings','설정','Isaac · Claude']];
+function toast(t,c=''){const e=$('#toast');e.textContent=t;e.className=c}
+async function api(p,b){const r=await fetch(p,b===undefined?{}:{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+ const j=await r.json();if(!r.ok||j.error){throw new Error(j.error||r.status)}return j}
+async function act(fn,ok){try{const r=await fn();if(ok)toast(ok,'good');await load();return r}catch(e){toast(e.message,'err')}}
+async function saveTask(part,msg='저장했습니다'){return act(()=>api('/api/task',{task:part}),msg)}
+function num(v){if(v===''||v===null||v===undefined)return null;const x=Number(v);if(Number.isNaN(x))throw new Error('숫자가 아님: '+v);return x}
+function vec(id,n=3){const a=[];for(let i=0;i<n;i++){const v=$(`#${id}${i}`).value;if(v===''){return null}a.push(num(v))}return a}
+function vecInputs(id,vals,step='0.01'){return [0,1,2].map(i=>`<input type=number step=${step} id=${id}${i} value="${vals&&vals[i]!=null?(+vals[i]).toFixed(4).replace(/\.?0+$/,''):''}">`).join('')}
+
+function renderNav(){$('#nav').innerHTML=TABS.map(([k,a,b])=>`<button class="${k==TAB?'on':''}" onclick="TAB='${k}';render()">${a}<small>${b}</small></button>`).join('')}
+
+function render(){renderNav();const c=$('#center');c.innerHTML=({scene:vScene,robot:vRobot,objects:vObjects,vla:vVla,rl:vRl,settings:vSettings})[TAB]();drawCharts()}
+
+// ---------------------------------------------------------------- 1. scene
+function vScene(){const t=S.task, ins=S.inspect, si=S.scene_info;
+ const opts=S.scenes.map(s=>`<option value="${esc(s.rel)}" ${s.rel==t.scene.usdz?'selected':''}>${esc(s.title)} · ${esc(s.job)}</option>`).join('');
+ let h=`<div class=card><h3>Real_to_sim 장면 불러오기</h3>
+ <p class=hint>Real_to_sim 폴더: <span class=mono>${esc(S.real_to_sim||'못 찾음 (이 저장소 옆에 Real_to_sim을 두세요)')}</span></p>
+ <div class=row><select id=scsel style="flex:1">${opts||'<option value="">runs/*/output 에 usdz가 없습니다</option>'}</select></div>
+ <div class=row><label>또는 경로</label><input class=w id=scpath placeholder="../Real_to_sim/runs/<작업>/output/scene.usdz" value="${esc(S.scenes.some(s=>s.rel==t.scene.usdz)?'':t.scene.usdz)}"></div>
+ <div class=row><label>로봇 prim</label><input id=rprim value="${esc(t.scene.robot_prim)}"><button class=primary onclick="doInspect()">불러오기</button></div></div>`;
+ if(ins){const r=ins.robot, L=ins.roles_local, roles=t.roles||{};
+  const wb=PICK.workbench??(roles.workbench||L.workbench), bn=PICK.bin??(roles.bin||L.bin);
+  h+=`<div class=card><h3>장면 내용</h3>
+  <p class=hint>${esc(ins.usd)} · up ${esc(ins.up_axis)} · ${ins.meters_per_unit} m/unit</p>
+  <div class=row>${r.found?`<span class="tag ok">로봇 ${esc(r.path)}</span> 현재 위치 <span class=mono>(${r.xyz.map(v=>v.toFixed(3)).join(', ')})</span> yaw ${r.rpy_deg[2].toFixed(1)}° · 관절 ${Object.keys(r.joints).length}개`:'<span class="tag failed">로봇을 찾지 못함</span>'}</div>
+  <p class=hint>작업대(초록)와 검은 상자를 고르세요. 자동 추천: 작업대 ${L.sure.workbench?'<span class="tag ok">확실</span>':'<span class="tag warn">애매</span>'} · 상자 ${L.sure.bin?'<span class="tag ok">확실</span>':'<span class="tag warn">애매</span>'}
+  ${(!L.sure.workbench||!L.sure.bin)?` <button onclick="askRoles()">애매한 것만 Claude에게 묻기 (1회)</button>`:''}</p>
+  <table><tr><th>작업대</th><th>상자</th><th>prim</th><th>크기 (m)</th><th>색</th><th></th></tr>
+  ${ins.prims.map(p=>{const [a,b]=p.bbox, sz=[0,1,2].map(i=>(b[i]-a[i]).toFixed(2)).join('×'),c=p.color;
+   return `<tr class="${p.path==wb||p.path==bn?'sel':''}"><td><input type=radio name=wb ${p.path==wb?'checked':''} onchange="PICK.workbench='${esc(p.path)}';render()"></td>
+   <td><input type=radio name=bn ${p.path==bn?'checked':''} onchange="PICK.bin='${esc(p.path)}';render()"></td>
+   <td class=mono>${esc(p.path)}</td><td class=mono>${sz}</td>
+   <td>${c?`<span style="display:inline-block;width:14px;height:14px;border-radius:3px;vertical-align:middle;background:rgb(${c.map(x=>Math.round(x*255)).join(',')})"></span>`:'-'}</td>
+   <td>${p.rigid?'<span class=tag>rigid</span>':''}</td></tr>`}).join('')}</table>
+  <div class=row><button onclick="saveRoles('${esc(wb)}','${esc(bn)}')">역할 저장</button></div></div>`}
+ h+=`<div class=card><h3>장면 만들기</h3><p class=hint>원본 usdz는 그대로 두고, 로봇 위치·고정·초기 관절값과 물체를 얹은 <span class=mono>scene_edit.usda</span>를 만듭니다. 2·3단계를 바꾼 뒤에도 다시 누르세요.</p>
+ <div class=row><button class=primary onclick="act(()=>api('/api/scene/build',{}),'장면 만들기 시작')">장면 만들기</button>
+ <button onclick="act(()=>api('/api/scene/preview',{}),'Isaac Sim을 여는 중')" ${si?'':'disabled'}>Isaac Sim에서 보기</button></div>
+ ${si?`<p class=hint>마지막 결과: <span class=mono>${esc(si.build.edit)}</span><br>로봇 (${si.build.robot.xyz.map(v=>(+v).toFixed(3)).join(', ')}) yaw ${(+si.build.robot.rpy_deg[2]).toFixed(1)}° · 고정 관절 ${si.build.robot.anchored_joints.length+(si.build.robot.added_fixed_joint?1:0)}개 · 초기 관절 ${Object.keys(si.build.joint_init).length}개
+ ${si.build.joint_missing.length?`<br><span style="color:var(--warn)">장면에 없는 관절: ${esc(si.build.joint_missing.join(', '))}</span>`:''}
+ ${(si.build.warnings||[]).length?`<br><span style="color:var(--warn)">${esc(si.build.warnings.join(' · '))}</span>`:''}
+ <br>작업대 윗면 z=${si.bounds.table_top_z?.toFixed(3)} · 상자 ${esc(si.roles.bin)} (${esc(si.roles.source?.bin)})</p>`:''}</div>`;
+ return h}
+async function doInspect(){const usd=$('#scpath').value.trim()||$('#scsel').value;
+ await saveTask({scene:{robot_prim:$('#rprim').value.trim()}},null);PICK={};toast('장면을 읽는 중…');await act(()=>api('/api/scene/inspect',{usd}),'장면을 읽었습니다')}
+async function saveRoles(wb,bn){await saveTask({roles:{workbench:wb,bin:bn}},'역할을 저장했습니다. 장면 만들기를 누르세요.');PICK={}}
+async function askRoles(){toast('Claude에게 묻는 중…');const r=await act(()=>api('/api/claude/roles',{}));if(r){PICK={workbench:r.roles.workbench,bin:r.roles.bin};toast('Claude 답: '+(r.roles.claude_why||r.roles.claude_error||'')),render()}}
+
+// ---------------------------------------------------------------- 2. robot
+function vRobot(){const t=S.task, r=t.robot, ins=S.inspect, cur=ins&&ins.robot.found?ins.robot:null, ji=r.joint_init||{};
+ const groups={};S.joints.forEach(j=>(groups[j.group]=groups[j.group]||[]).push(j));
+ let rows='';for(const [g,js] of Object.entries(groups)){rows+=`<tr class=grp><td colspan=5>${esc(g)}</td></tr>`+js.map(j=>`<tr><td class=mono>${esc(j.name)}</td>
+  <td class=mono>${j.lower==null?'-':j.lower.toFixed(3)}</td><td class=mono>${j.upper==null?'-':j.upper.toFixed(3)}</td>
+  <td><input type=number step=0.01 data-j="${esc(j.name)}" value="${ji[j.name]!=null?ji[j.name]:''}" placeholder="기본"></td>
+  <td class=mono style="color:var(--mute)">${ji[j.name]!=null?(ji[j.name]*180/Math.PI).toFixed(1)+'°':''}</td></tr>`).join('')}
+ return `<div class=card><h3>로봇 초기 좌표 (장면 좌표계, Z 위, m)</h3>
+ <p class=hint>로봇 프레임(${esc(t.scene.robot_prim)})을 이 위치·자세에 두고 바닥에 고정합니다. 비우면 usdz 원래 값.${cur?` 현재 usdz 값: (${cur.xyz.map(v=>v.toFixed(3)).join(', ')}), rpy (${cur.rpy_deg.map(v=>v.toFixed(1)).join(', ')})`:''}</p>
+ <div class=row><label>x y z</label>${vecInputs('rx',r.pose.xyz)}${cur?`<button onclick="fillCur()">현재 값 넣기</button>`:''}</div>
+ <div class=row><label>roll pitch yaw (°)</label>${vecInputs('rr',r.pose.rpy_deg,'0.5')}</div>
+ <div class=row><label><input type=checkbox id=fixb ${r.fixed_base?'checked':''}> 베이스 고정 (fixed base)</label></div>
+ <div class=row><button class=primary onclick="saveRobot()">저장</button><span class=hint>저장 후 1단계의 '장면 만들기'를 다시 누르세요.</span></div></div>
+ <div class=card><h3>초기 관절값 (rad)</h3><p class=hint>빈 칸은 URDF/장면 기본값. 범위를 넘으면 범위 끝으로 맞춥니다. 알고 계신 값을 한 번에 붙여 넣으려면 아래 칸에 <span class=mono>이름: 값</span> 줄이나 JSON을 넣으세요 (정규식 이름 가능, 예 <span class=mono>rj_dg_.*: 0</span>).</p>
+ <textarea id=jpaste rows=3 class=mono placeholder='right_arm_1: -0.3&#10;right_arm_3: -1.57&#10;또는 {"torso_1": 0.5}'></textarea>
+ <div class=row><label><input type=radio name=unit value=rad checked> rad</label><label><input type=radio name=unit value=deg> 도(°)</label>
+ <button onclick="pasteJoints()">붙여 넣은 값 적용</button><button onclick="clearJoints()">모두 기본값</button></div>
+ ${S.joints.length?`<table><tr><th>관절</th><th>하한</th><th>상한</th><th>초기값</th><th></th></tr>${rows}</table>`:'<p class=hint>URDF를 찾지 못했습니다 (Real_to_sim/robots/rby1_dg5f).</p>'}
+ <div class=row><button class=primary onclick="saveJoints()">관절값 저장</button></div></div>`}
+function fillCur(){const c=S.inspect.robot;[0,1,2].forEach(i=>{$(`#rx${i}`).value=c.xyz[i].toFixed(4);$(`#rr${i}`).value=c.rpy_deg[i].toFixed(2)})}
+async function saveRobot(){try{await saveTask({robot:{pose:{xyz:vec('rx'),rpy_deg:vec('rr')||[0,0,0]},fixed_base:$('#fixb').checked}})}catch(e){toast(e.message,'err')}}
+function collectJoints(){const o={};document.querySelectorAll('[data-j]').forEach(i=>{if(i.value!=='')o[i.dataset.j]=num(i.value)});
+ // keep regex entries the table cannot show
+ for(const [k,v] of Object.entries(S.task.robot.joint_init||{}))if(!S.joints.some(j=>j.name==k))o[k]=v;return o}
+async function saveJoints(){try{const ji=collectJoints();await api('/api/task',{task:{robot:{joint_init:ji}}});toast('관절값을 저장했습니다 ('+Object.keys(ji).length+'개). 장면 만들기를 다시 누르세요.','good');await load()}catch(e){toast(e.message,'err')}}
+async function clearJoints(){await api('/api/task',{task:{robot:{joint_init:{}}}});await load();toast('모두 기본값으로','good')}
+async function pasteJoints(){try{let txt=$('#jpaste').value.trim(),o={};const deg=document.querySelector('[name=unit]:checked').value=='deg';
+ if(txt.startsWith('{'))o=JSON.parse(txt);else txt.split(/\n|,/).forEach(l=>{const m=l.match(/^\s*([^:=\s]+)\s*[:=]\s*(-?[\d.eE+-]+)/);if(m)o[m[1]]=Number(m[2])});
+ if(!Object.keys(o).length)throw new Error('읽은 값이 없습니다');const ji=collectJoints();
+ for(const [k,v] of Object.entries(o))ji[k]=deg?v*Math.PI/180:v;await api('/api/task',{task:{robot:{joint_init:ji}}});await load();toast(Object.keys(o).length+'개 적용','good')}catch(e){toast(e.message,'err')}}
+
+// ---------------------------------------------------------------- 3. objects
+function vObjects(){const os=S.task.objects;
+ return `<div class=card><h3>물체</h3><p class=hint>/World/Objects/&lt;이름&gt; 에 강체로 넣습니다. 위치를 비우면 작업대 윗면 가운데에 올립니다. role=target 물체가 잡을 대상입니다.</p>
+ ${os.map((o,i)=>`<div class=card style="background:var(--panel2)">
+ <div class=row><label>이름</label><input id=on${i} value="${esc(o.name)}"><label>모양</label><select id=os${i}>${['box','cylinder','sphere'].map(s=>`<option ${s==o.shape?'selected':''}>${s}</option>`).join('')}</select>
+ <label><input type=radio name=tgt value=${i} ${o.role=='target'?'checked':''}> target</label><button class=danger onclick="delObj(${i})">삭제</button></div>
+ <div class=row><label>크기 x y z (m)</label>${vecInputs('oz'+i+'_',o.size)}<label>색</label><input type=color id=oc${i} value="${rgbHex(o.color)}"></div>
+ <div class=row><label>위치 x y z</label>${vecInputs('op'+i+'_',o.pos)}<label>yaw°</label><input type=number id=oy${i} value="${(o.rpy_deg||[0,0,0])[2]}"></div>
+ <div class=row><label>질량 kg</label><input type=number step=0.01 id=om${i} value="${o.mass}"><label>마찰</label><input type=number step=0.05 id=of${i} value="${o.friction??0.8}">
+ <label>무작위 xy ±m</label><input type=number step=0.01 id=orx${i} value="${o.randomize_xy||0}"><label>yaw ±°</label><input type=number id=ory${i} value="${o.randomize_yaw_deg||0}"></div></div>`).join('')}
+ <div class=row><button onclick="addObj()">+ 상자 추가 (10 cm 주황)</button><button class=primary onclick="saveObjs()">저장</button></div></div>`}
+function rgbHex(c){c=c||[1,.45,0];return '#'+c.map(x=>Math.round(x*255).toString(16).padStart(2,'0')).join('')}
+function hexRgb(h){return [1,3,5].map(i=>+(parseInt(h.substr(i,2),16)/255).toFixed(3))}
+function readObjs(){const tg=document.querySelector('[name=tgt]:checked');return S.task.objects.map((o,i)=>({...o,name:$(`#on${i}`).value.trim(),shape:$(`#os${i}`).value,
+ size:vec('oz'+i+'_'),color:hexRgb($(`#oc${i}`).value),pos:vec('op'+i+'_'),rpy_deg:[0,0,num($(`#oy${i}`).value)||0],mass:num($(`#om${i}`).value),
+ friction:num($(`#of${i}`).value),randomize_xy:num($(`#orx${i}`).value)||0,randomize_yaw_deg:num($(`#ory${i}`).value)||0,role:tg&&+tg.value==i?'target':'obstacle'}))}
+async function saveObjs(){try{await saveTask({objects:readObjs()},'물체를 저장했습니다. 장면 만들기를 다시 누르세요.')}catch(e){toast(e.message,'err')}}
+async function addObj(){try{const os=readObjs();let n=1;while(os.some(o=>o.name=='box_'+n))n++;os.push({name:'box_'+n,shape:'box',size:[.1,.1,.1],color:[1,.45,0],mass:.2,friction:.8,pos:null,rpy_deg:[0,0,0],randomize_xy:0,randomize_yaw_deg:0,role:os.length?'obstacle':'target'});await saveTask({objects:os},null)}catch(e){toast(e.message,'err')}}
+async function delObj(i){const os=readObjs();os.splice(i,1);await saveTask({objects:os},null)}
+
+// ---------------------------------------------------------------- 4. vla
+function vVla(){const v=S.task.vla;
+ const ck=S.checkpoints.map(c=>`<option value="${esc(c.path)}" ${c.path==v.checkpoint?'selected':''}>${esc(c.config_guess)} / ${esc(c.exp)} / ${esc(c.step)}</option>`).join('');
+ return `<div class=card><h3>Pi0.5 체크포인트로 추론 테스트</h3>
+ <p class=hint>체크포인트를 고르면 openpi 서버를 이 PC에서 띄우고(1~5분), 편집한 장면에서 에피소드를 돌려 성공률과 영상을 남깁니다. 기록은 5단계 teacher 학습의 시범 데이터가 됩니다.</p>
+ <div class=row><label>찾은 체크포인트</label><select id=vck style="flex:1"><option value="">(아래 경로 사용)</option>${ck}</select></div>
+ <div class=row><label>경로</label><input class=w id=vckp value="${esc(S.checkpoints.some(c=>c.path==v.checkpoint)?'':v.checkpoint)}" placeholder="~/openpi/checkpoints/pi05_xxx/exp/29999"></div>
+ <div class=row><label>찾을 폴더 (쉼표)</label><input class=w id=vroots value="${esc(v.checkpoint_roots.join(', '))}"></div>
+ <div class=grid3><div class=f>방식<select id=vmode><option value=launch ${v.mode=='launch'?'selected':''}>체크포인트로 서버 띄우기</option><option value=connect ${v.mode=='connect'?'selected':''}>떠 있는 서버에 연결</option></select></div>
+ <div class=f>서버 host:port<input id=vsrv value="${esc(v.server)}"></div><div class=f>openpi train config<input id=vtc value="${esc(v.train_config)}"></div>
+ <div class=f>openpi 폴더<input id=vod value="${esc(v.openpi_dir)}"></div><div class=f>액션 방식<select id=vact><option ${v.action=='absolute'?'selected':''}>absolute</option><option ${v.action=='delta'?'selected':''}>delta</option></select></div>
+ <div class=f>청크에서 실행할 스텝<input type=number id=vsteps value="${v.action_steps}"></div>
+ <div class=f>에피소드 수<input type=number id=veps value="${v.episodes}"></div><div class=f>제어 Hz<input type=number id=vhz value="${S.task.sim.control_hz}"></div><div class=f>에피소드 길이 s<input type=number id=vlen value="${S.task.sim.episode_s}"></div></div>
+ <div class=f style="margin-top:6px">프롬프트 (비우면 서버 메타데이터 또는 task 문장)<input class=w id=vpr value="${esc(v.prompt)}" placeholder="${esc(S.task.task_text)}"></div>
+ <div class=f>state 관절 순서 (쉼표, 정규식 가능 — 체크포인트 학습 때와 같아야 합니다)<input class="w mono" id=vsj value="${esc(v.state_joints.join(', '))}"></div>
+ <div class=f>이미지 키 → 카메라 (JSON)<input class="w mono" id=vik value='${esc(JSON.stringify(v.image_keys))}'></div>
+ <div class=f>서버 실행 명령 템플릿<input class="w mono" id=vcmd value="${esc(v.launch_cmd)}"></div>
+ <div class=row><button onclick="saveVla()">설정 저장</button><button class=primary onclick="runVla()">추론 테스트 시작</button></div></div>
+ <div class=card><h3>추론 기록</h3>${S.vla_runs.length?`<table><tr><th>실행</th><th>상태</th><th>성공률</th><th>에피소드</th><th>영상</th></tr>${S.vla_runs.map(r=>{const i=r.info||{};
+  return `<tr><td class=mono>${esc(r.name)}</td><td><span class="tag ${esc(i.state)}">${esc(i.state||'-')}</span>${i.error?`<br><small style="color:var(--bad)">${esc(i.error)}</small>`:''}</td>
+  <td>${i.success_rate!=null?Math.round(i.success_rate*100)+'%':'-'}</td><td>${r.episodes}</td>
+  <td>${(i.episodes||[]).filter(e=>e.video).map(e=>`<a href="/file?path=${encodeURIComponent(r.dir+'/'+e.video)}" target=_blank>${e.episode}${e.success?'✓':''}</a>`).join(' ')}</td></tr>`}).join('')}</table>`:'<p class=hint>아직 없음</p>'}</div>`}
+function readVla(){const sel=$('#vck').value, p=$('#vckp').value.trim();return {vla:{checkpoint:p||sel,mode:$('#vmode').value,server:$('#vsrv').value.trim(),train_config:$('#vtc').value.trim(),
+ openpi_dir:$('#vod').value.trim(),action:$('#vact').value,action_steps:num($('#vsteps').value),episodes:num($('#veps').value),prompt:$('#vpr').value,
+ state_joints:$('#vsj').value.split(',').map(s=>s.trim()).filter(Boolean),image_keys:JSON.parse($('#vik').value),launch_cmd:$('#vcmd').value,
+ checkpoint_roots:$('#vroots').value.split(',').map(s=>s.trim()).filter(Boolean)},sim:{control_hz:num($('#vhz').value),episode_s:num($('#vlen').value)}}}
+async function saveVla(){try{await saveTask(readVla())}catch(e){toast(e.message,'err')}}
+async function runVla(){try{const t=readVla();await api('/api/task',{task:t});await act(()=>api('/api/vla/run',{checkpoint:t.vla.checkpoint,episodes:t.vla.episodes}),'추론 테스트 시작')}catch(e){toast(e.message,'err')}}
+
+// ---------------------------------------------------------------- 5. rl
+function vRl(){const rl=S.task.rl, spec=rl.reward||S.reward_presets[rl.reward_preset]||{terms:[]}, doc=Object.fromEntries(S.reward_terms.map(t=>[t.term,t]));
+ const used=new Set(spec.terms.map(t=>t.term));
+ const extra=S.reward_terms.filter(t=>!used.has(t.term)).map(t=>({term:t.term,weight:0,params:t.params}));
+ const terms=[...spec.terms,...extra];
+ const teachers=S.rl_runs.flatMap(r=>r.checkpoints.filter(c=>/teacher_(best|last)\.pt$/.test(c)));
+ const pols=S.rl_runs.flatMap(r=>r.checkpoints);
+ const hp=(k,o)=>Object.entries(o).filter(([a,b])=>typeof b!='object').map(([a,b])=>`<div class=f>${a}<input id="${k}_${a}" value="${b}"></div>`).join('');
+ return `<div class=card><h3>보상 함수</h3><p class=hint>항목별 가중치와 매개변수를 정합니다. 가중치 0이면 꺼집니다. <b>imitation</b>은 Pi0.5 궤적(4단계 기록)을 따라가게 하는 항목입니다.</p>
+ <div class=row><label>프리셋</label><select id=rpre onchange="loadPreset(this.value)">${Object.keys(S.reward_presets).map(n=>`<option ${n==rl.reward_preset?'selected':''}>${n}</option>`).join('')}</select>${rl.reward?'<span class="tag warn">직접 수정한 보상 사용 중</span>':''}</div>
+ <table><tr><th>항목</th><th>가중치</th><th>매개변수 (JSON)</th><th>설명</th></tr>${terms.map((t,i)=>`<tr><td class=mono>${esc(t.term)}</td>
+ <td><input type=number step=0.01 id=rw${i} value="${t.weight}" data-term="${esc(t.term)}"></td><td><input class="mono" style="width:220px" id=rp${i} value='${esc(JSON.stringify(t.params||{}))}'></td>
+ <td style="color:var(--mute);font-size:12px">${esc((doc[t.term]||{}).doc||'')}</td></tr>`).join('')}</table>
+ <div class=row><label>성공 조건: 속도 &lt;</label><input type=number step=0.01 id=rsv value="${spec.success?.max_speed??0.05}"><label>손 닫힘 &lt;</label><input type=number step=0.05 id=rsc value="${spec.success?.max_closure??0.3}">
+ <label>떨어짐 판정 m</label><input type=number step=0.01 id=rdm value="${spec.drop_margin??0.1}"><button class=primary onclick="saveReward(${terms.length})">보상 저장</button></div></div>
+ <div class=card><h3>Teacher (Pi0.5 궤적 따라 배우기 + 강화학습)</h3><p class=hint>1) Pi0.5 기록으로 행동 복제 → 2) PPO로 보상 최대화 (BC 손실은 매 반복 줄어듭니다). teacher는 물체 위치 등 특권 정보를 봅니다.</p>
+ <div class=grid3>${hp('t',rl.teacher)}</div>
+ <p class=hint>시범으로 쓸 Pi0.5 기록 (성공한 에피소드가 있으면 성공만 씁니다)</p>
+ ${S.vla_runs.filter(r=>r.episodes).map(r=>`<label style="display:block"><input type=checkbox class=demo value="${esc(r.dir)}" checked> ${esc(r.name)} · ${r.episodes}개 · 성공 ${r.info.success_rate!=null?Math.round(r.info.success_rate*100)+'%':'-'}</label>`).join('')||'<p class=hint>기록 없음: BC 없이 보상만으로 학습합니다.</p>'}
+ <div class=row><button onclick="saveHP()">저장</button><button class=primary onclick="startTeacher()">teacher 학습 시작</button></div></div>
+ <div class=card><h3>Student (teacher가 강화학습으로 가르치기)</h3><p class=hint>1) DAgger: student가 간 상태에 teacher가 정답 행동을 붙입니다 → 2) PPO + teacher 따라하기 손실(점점 감소). student는 실제 로봇이 아는 것(관절 + 잡음 섞인 물체 위치)만 봅니다.</p>
+ <div class=grid3>${hp('s',rl.student)}</div>
+ <div class=row><label>teacher</label><select id=tsel style="flex:1">${teachers.map(c=>`<option>${esc(c)}</option>`).join('')||'<option value="">먼저 teacher를 학습하세요</option>'}</select></div>
+ <div class=row><button onclick="saveHP()">저장</button><button class=primary onclick="startStudent()">student 학습 시작</button></div></div>
+ <div class=card><h3>학습 기록</h3>${S.rl_runs.length?S.rl_runs.map((r,i)=>`<div style="margin:8px 0;border-bottom:1px solid var(--line);padding-bottom:8px">
+ <div class=row><b class=mono>${esc(r.name)}</b><span class="tag ${esc(r.info.state)}">${esc(r.info.state||'-')}</span>${r.info.error?`<small style="color:var(--bad)">${esc(r.info.error)}</small>`:''}
+ <button onclick="analyze('${esc(r.dir)}')">Claude에게 분석 요청 (1회)</button>${r.checkpoints.map(c=>`<button onclick="play('${esc(c)}')">▶ ${esc(c.split('/').pop())}</button>`).join('')}</div>
+ <canvas id=ch${i} data-run="${esc(r.dir)}" width=640 height=110></canvas><div id=an${i} class=hint></div></div>`).join(''):'<p class=hint>아직 없음</p>'}</div>`}
+function loadPreset(n){saveTask({rl:{reward_preset:n,reward:null}},'프리셋: '+n)}
+async function saveReward(n){try{const terms=[];for(let i=0;i<n;i++){const w=num($(`#rw${i}`).value)||0;terms.push({term:$(`#rw${i}`).dataset.term,weight:w,params:JSON.parse($(`#rp${i}`).value||'{}')})}
+ await saveTask({rl:{reward:{terms:terms.filter(t=>t.weight!==0),success:{max_speed:num($('#rsv').value),max_closure:num($('#rsc').value)},drop_margin:num($('#rdm').value)}}},'보상을 저장했습니다')}catch(e){toast(e.message,'err')}}
+function readHP(k,o){const r={};for(const [a,b] of Object.entries(o)){if(typeof b=='object')continue;const v=$(`#${k}_${a}`).value;r[a]=typeof b=='number'?num(v):v}return r}
+async function saveHP(){try{await saveTask({rl:{teacher:readHP('t',S.task.rl.teacher),student:readHP('s',S.task.rl.student)}})}catch(e){toast(e.message,'err')}}
+async function startTeacher(){try{await api('/api/task',{task:{rl:{teacher:readHP('t',S.task.rl.teacher)}}});const demos=[...document.querySelectorAll('.demo:checked')].map(x=>x.value);
+ await act(()=>api('/api/rl/teacher',{demos}),'teacher 학습 시작')}catch(e){toast(e.message,'err')}}
+async function startStudent(){try{await api('/api/task',{task:{rl:{student:readHP('s',S.task.rl.student)}}});await act(()=>api('/api/rl/student',{teacher:$('#tsel').value}),'student 학습 시작')}catch(e){toast(e.message,'err')}}
+async function play(p){await act(()=>api('/api/rl/play',{policy:p}),'정책 재생 시작')}
+async function analyze(run){toast('Claude에게 묻는 중…');try{const r=await api('/api/claude/analyze',{run});const a=r.answer;
+ const i=[...document.querySelectorAll('canvas[data-run]')].findIndex(c=>c.dataset.run==run);
+ $('#an'+i).innerHTML=`${a._cached?'(캐시) ':''}${esc(a.diagnosis)}<br><span class=mono>${esc(JSON.stringify({reward_changes:a.reward_changes,hyperparams:a.hyperparams}))}</span>`;toast('분석 받음','good');load()}catch(e){toast(e.message,'err')}}
+async function drawCharts(){for(const c of document.querySelectorAll('canvas[data-run]')){try{const r=await api('/api/metrics?run='+encodeURIComponent(c.dataset.run));
+ const rows=r.rows.filter(x=>x.success!=null&&x.it!=null), g=c.getContext('2d');g.clearRect(0,0,c.width,c.height);if(!rows.length){g.fillStyle='#8793a6';g.fillText('기록 없음',10,20);continue}
+ const rets=rows.map(x=>x.ret).filter(x=>x!=null), lo=Math.min(...rets,0), hi=Math.max(...rets,1);
+ const line=(f,col,a,b)=>{g.strokeStyle=col;g.beginPath();rows.forEach((x,i)=>{const v=f(x);if(v==null)return;const px=i/(rows.length-1||1)*(c.width-10)+5, py=c.height-5-(v-a)/(b-a||1)*(c.height-20);i?g.lineTo(px,py):g.moveTo(px,py)});g.stroke()};
+ line(x=>x.success,'#3fb68b',0,1);line(x=>x.ret,'#5b9dff',lo,hi);const L=rows[rows.length-1];g.fillStyle='#e7ebf1';
+ g.fillText(`${L.stage} it ${L.it} · 성공 ${Math.round(L.success*100)}% (초록) · 보상 ${L.ret??'-'} (파랑)`,8,12)}catch(e){}}}
+
+// ---------------------------------------------------------------- settings
+function vSettings(){const s=S.settings, c=S.task.claude, rt=S.runtime, u=S.claude.usage;
+ return `<div class=card><h3>Isaac Sim / Isaac Lab 실행 방식</h3><p class=hint>Real_to_sim이 설치한 것을 그대로 씁니다. 지금: <b>${esc(rt.mode)}</b> ${rt.error?esc(rt.error):''}</p>
+ <div class=grid3><div class=f>방식<select id=sirt>${['auto','isaac62','local','docker','python'].map(m=>`<option ${m==s.isaac_runtime?'selected':''}>${m}</option>`).join('')}</select></div>
+ <div class=f>Isaac Lab 경로 (local)<input id=sirl value="${esc(s.isaaclab_root)}" placeholder="${esc(rt.isaaclab_root||'~/IsaacLab')}"></div>
+ <div class=f>docker 이미지<input id=siim value="${esc(s.isaac_image)}" placeholder="${esc(rt.image||'')}"></div>
+ <div class=f>isaaclab이 들어 있는 python<input id=sipy value="${esc(s.isaac_python)}"></div><div class=f>GPU 장치<input id=sdev value="${esc(S.task.sim.device)}"></div>
+ <div class=f>학습 env 간격 m<input id=ssp value="${S.task.sim.env_spacing}"></div></div>
+ <div class=row><button class=primary onclick="saveSettings()">저장</button></div></div>
+ <div class=card><h3>Claude (정밀 판단에만, 최소 호출)</h3>
+ <p class=hint>Real_to_sim과 같은 방식(claude CLI)으로 호출합니다. 자동 호출은 <b>작업대/상자 판단이 애매할 때 1회</b>뿐이고, 그 밖에는 버튼을 눌렀을 때만 부릅니다. 같은 질문은 캐시에서 답해 다시 부르지 않습니다.
+ Real_to_sim GUI에서 '기억'한 키가 있으면 그대로 씁니다.</p>
+ <div class=row><label>키</label><input id=ckey type=password placeholder="${esc(S.claude.key||'sk-ant-api... / sk-ant-oat... (비우면 claude 로그인)')}" style="width:320px"><label><input type=checkbox id=crem> 기억</label><button onclick="setKey()">적용</button>
+ <span class=tag>${esc(S.claude.mode)}</span>${S.claude.cli?'<span class="tag ok">claude CLI 있음</span>':'<span class="tag failed">claude CLI 없음</span>'}</div>
+ <div class=row><label><input type=checkbox id=cen ${c.enabled?'checked':''}> 사용</label><label><input type=checkbox id=car ${c.auto_roles?'checked':''}> 장면 역할이 애매할 때 자동으로 묻기</label>
+ <label>하루 최대</label><input type=number id=cmax value="${c.max_calls_per_day}"><label>모델</label><input id=cmod value="${esc(c.model)}" placeholder="CLI 기본"><button onclick="saveClaude()">저장</button></div>
+ <p class=hint>오늘 ${u.today}회 호출 · 기록된 비용 합 $${u.total_cost_usd}</p>
+ <table><tr><th>시각</th><th>용도</th><th>결과</th></tr>${u.recent.slice().reverse().map(r=>`<tr><td class=mono>${esc(r.t)}</td><td>${esc(r.purpose)}</td><td>${r.cached?'캐시':r.ok?'호출 $'+(r.cost_usd??'?'):'실패 '+esc(r.error||'')}</td></tr>`).join('')}</table></div>`}
+async function saveSettings(){await act(async()=>{await api('/api/settings',{isaac_runtime:$('#sirt').value,isaaclab_root:$('#sirl').value,isaac_image:$('#siim').value,isaac_python:$('#sipy').value});
+ await api('/api/task',{task:{sim:{device:$('#sdev').value,env_spacing:num($('#ssp').value)}}})},'저장했습니다')}
+async function setKey(){await act(()=>api('/api/claude/key',{key:$('#ckey').value,remember:$('#crem').checked}),'키 적용')}
+async function saveClaude(){await saveTask({claude:{enabled:$('#cen').checked,auto_roles:$('#car').checked,max_calls_per_day:num($('#cmax').value),model:$('#cmod').value.trim()}})}
+
+// ---------------------------------------------------------------- jobs + log
+function renderJobs(){$('#jobs').innerHTML=S.jobs.map(j=>`<div class="job ${j.id==JOB?'on':''}" onclick="JOB='${j.id}';LOGSIZE=0;$('#log').textContent='';renderJobs();pollLog()">
+ <span>${esc(j.title)}<br><small class=mono style="color:var(--mute)">${esc(j.id)}</small></span><span><span class="tag ${esc(j.status)}">${esc(j.status)}</span>
+ ${j.status=='running'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'중지 요청')">중지</button>`:''}</span></div>`).join('')||'<p class=hint style="padding:0 8px">없음</p>';
+ $('#rt').textContent='Isaac: '+(S.runtime.mode||'?');$('#cl').textContent='Claude 오늘 '+S.claude.usage.today+'회'}
+async function pollLog(){if(!JOB)return;try{const r=await api(`/api/log?id=${JOB}&since=${LOGSIZE}`);if(r.text){const l=$('#log');const atEnd=l.scrollTop+l.clientHeight>=l.scrollHeight-20;l.textContent+=r.text;if(atEnd)l.scrollTop=l.scrollHeight}LOGSIZE=r.size;$('#logh').textContent='로그 · '+r.job.title}catch(e){}}
+async function load(){S=await api('/api/state');if(!JOB&&S.jobs.length)JOB=S.jobs[0].id;render();renderJobs()}
+let lastJobs='';setInterval(async()=>{try{const s=await api('/api/state');const sig=JSON.stringify(s.jobs.map(j=>[j.id,j.status]));S.jobs=s.jobs;S.claude=s.claude;S.runtime=s.runtime;
+ if(sig!=lastJobs){const first=!lastJobs;lastJobs=sig;if(!first){S=s;render()}}renderJobs();pollLog()}catch(e){}},2500);
+load().catch(e=>toast(e.message,'err'));
+</script></body></html>

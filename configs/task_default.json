@@ -1,0 +1,124 @@
+{
+  "_doc": "Default task: RB-Y1 + Tesollo DG-5F-M picks an object on the green workbench and puts it into the black box. All poses are in the scene frame (Z up, metres). Copy is saved per project in data/task.json by the GUI.",
+  "task_text": "pick up the orange box on the green workbench and put it in the black box",
+
+  "scene": {
+    "real_to_sim_dir": "../Real_to_sim",
+    "usdz": "",
+    "robot_prim": "/World/Robot",
+    "robot_urdf": "robots/rby1_dg5f/rby1_dg5f.urdf"
+  },
+
+  "robot": {
+    "pose": {"xyz": null, "rpy_deg": [0.0, 0.0, 0.0]},
+    "fixed_base": true,
+    "joint_init": {
+      "right_arm_3": -1.5708,
+      "left_arm_3": -1.5708
+    },
+    "arm": "right",
+    "hand_action": "synergy",
+    "hand_open": {},
+    "hand_close": {
+      "rj_dg_1_1": 0.5, "rj_dg_1_2": -1.2, "rj_dg_1_3": 0.5, "rj_dg_1_4": 0.5,
+      "rj_dg_2_2": 1.2, "rj_dg_2_3": 0.9, "rj_dg_2_4": 0.7,
+      "rj_dg_3_2": 1.2, "rj_dg_3_3": 0.9, "rj_dg_3_4": 0.7,
+      "rj_dg_4_2": 1.2, "rj_dg_4_3": 0.9, "rj_dg_4_4": 0.7,
+      "rj_dg_5_1": 0.3, "rj_dg_5_3": 0.9, "rj_dg_5_4": 0.7
+    },
+    "_note": "hand_close is an estimate of a power grasp for DG-5F-M (radians); replace with your real grasp pose."
+  },
+
+  "objects": [
+    {
+      "name": "orange_box",
+      "shape": "box",
+      "size": [0.1, 0.1, 0.1],
+      "color": [1.0, 0.45, 0.0],
+      "mass": 0.2,
+      "friction": 0.8,
+      "pos": null,
+      "rpy_deg": [0.0, 0.0, 0.0],
+      "randomize_xy": 0.0,
+      "randomize_yaw_deg": 0.0,
+      "role": "target"
+    }
+  ],
+
+  "roles": {
+    "workbench": "",
+    "bin": "",
+    "_note": "Prim paths. Empty = found automatically (green, large horizontal top / dark open box). Claude is asked only when the automatic search is unsure."
+  },
+
+  "sim": {
+    "physics_hz": 120,
+    "control_hz": 15,
+    "episode_s": 20.0,
+    "num_envs": 1,
+    "env_spacing": 6.0,
+    "device": "cuda:0"
+  },
+
+  "cameras": {
+    "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0], "width": 224, "height": 224, "focal_length": 18.0},
+    "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "width": 224, "height": 224, "focal_length": 12.0, "enabled": false}
+  },
+
+  "vla": {
+    "mode": "launch",
+    "server": "127.0.0.1:8000",
+    "checkpoint": "",
+    "checkpoint_roots": ["~/openpi/checkpoints", "../openpi/checkpoints", "../Real_to_sim/real2worlds2real/real2sim/outputs/openpi"],
+    "openpi_dir": "~/openpi",
+    "train_config": "pi05_pick_place",
+    "launch_cmd": "cd {openpi_dir} && uv run scripts/serve_policy.py --port {port} policy:checkpoint --policy.config={train_config} --policy.dir={checkpoint}",
+    "prompt": "",
+    "state_joints": ["right_arm_0", "right_arm_1", "right_arm_2", "right_arm_3", "right_arm_4", "right_arm_5", "right_arm_6", "^rj_dg_"],
+    "image_keys": {"observation/image": "head", "observation/wrist_image": "wrist"},
+    "state_key": "observation/state",
+    "action": "absolute",
+    "action_steps": 8,
+    "episodes": 5,
+    "record_video": true
+  },
+
+  "rl": {
+    "reward_preset": "pick_place_box",
+    "reward": null,
+    "teacher": {
+      "num_envs": 64,
+      "iterations": 1500,
+      "rollout_steps": 32,
+      "lr": 3e-4,
+      "hidden": [512, 256, 128],
+      "bc_pretrain_epochs": 50,
+      "bc_weight": 1.0,
+      "bc_decay": 0.995
+    },
+    "student": {
+      "obs": "proprio_noisy_object",
+      "object_noise_m": 0.01,
+      "num_envs": 64,
+      "iterations": 1500,
+      "rollout_steps": 32,
+      "lr": 3e-4,
+      "hidden": [512, 256, 128],
+      "distill_weight": 1.0,
+      "distill_decay": 0.997,
+      "dagger_beta0": 1.0,
+      "dagger_beta_decay": 0.99
+    },
+    "ppo": {"gamma": 0.99, "lam": 0.95, "clip": 0.2, "epochs": 5, "minibatches": 4, "entropy": 0.0, "value_coef": 1.0, "max_grad_norm": 1.0, "init_std": 0.3},
+    "action_scale_arm": 0.05,
+    "seed": 0
+  },
+
+  "claude": {
+    "enabled": true,
+    "model": "",
+    "max_calls_per_day": 5,
+    "auto_roles": true,
+    "_note": "Claude is called only for: (1) scene roles when the local search is unsure, (2) the 'Claude에게 분석 요청' button. Answers are cached by input hash, so the same question is never asked twice."
+  }
+}
