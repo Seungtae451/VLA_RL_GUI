@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """VLA RL GUI: Real_to_sim scene -> robot pose / joints / objects -> Pi0.5 inference test -> teacher-student RL.
 
-Run:  bash scripts/run_gui.sh      -> http://127.0.0.1:7890/
+Run:  bash scripts/run_gui.sh      -> http://127.0.0.1:7893/
 Binds 127.0.0.1 only (same rules as Real_to_sim's GUI: Host check, JSON POST only).
 """
 import argparse
@@ -306,7 +306,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("--port", type=int, default=7890)
+    ap.add_argument("--port", type=int, default=7893)
     ap.add_argument("--no-browser", action="store_true")
     a = ap.parse_args()
     APP["settings"] = load_settings()

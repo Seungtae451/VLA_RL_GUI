@@ -4,7 +4,7 @@
 
 대상 작업: 초록 작업대 위의 물체를 **RB-Y1 + Tesollo DG-5F-M 손**이 잡아 **검은 상자** 안에 넣기.
 
-![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-333) ![Isaac Sim 5.1 | 6.2](https://img.shields.io/badge/Isaac_Sim-5.1_%7C_6.2-76b900) ![Pi0.5](https://img.shields.io/badge/VLA-Pi0.5_(openpi)-5b9dff) ![local only](https://img.shields.io/badge/GUI-127.0.0.1:7890-2ea44f)
+![Linux x86_64](https://img.shields.io/badge/Linux-x86__64-333) ![Isaac Sim 5.1 | 6.2](https://img.shields.io/badge/Isaac_Sim-5.1_%7C_6.2-76b900) ![Pi0.5](https://img.shields.io/badge/VLA-Pi0.5_(openpi)-5b9dff) ![local only](https://img.shields.io/badge/GUI-127.0.0.1:7893-2ea44f)
 
 ## 폴더 배치
 
@@ -21,7 +21,7 @@ cd 작업폴더            # Real_to_sim이 있는 곳 (Real_to_sim의 setup.sh�
 git clone https://github.com/Seungtae451/VLA_RL_GUI.git
 cd VLA_RL_GUI
 bash scripts/setup.sh                  # 미러·인터넷 없이 설치 (필요한 것은 전부 GitHub clone으로 받음)
-bash scripts/run_gui.sh                # http://127.0.0.1:7890/
+bash scripts/run_gui.sh                # http://127.0.0.1:7893/
 ```
 
 **미러 주소가 필요 없습니다.** setup은 PyPI에 가지 않습니다:
@@ -35,7 +35,7 @@ bash scripts/run_gui.sh                # http://127.0.0.1:7890/
 
 Real_to_sim이 다른 곳에 있으면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/setup.sh`, Isaac Lab을 직접 설치했다면 `ISAACLAB_ROOT=/path/IsaacLab bash scripts/setup.sh`.
 
-원격 서버라면 내 PC에서 `ssh -N -L 7890:127.0.0.1:7890 <사용자>@<서버>` 후 `http://localhost:7890/`. 다른 폴더 이름이면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/run_gui.sh`.
+원격 서버라면 내 PC에서 `ssh -N -L 7893:127.0.0.1:7893 <사용자>@<서버>` 후 `http://localhost:7893/`. 다른 폴더 이름이면 `REAL_TO_SIM_DIR=/path/Real_to_sim bash scripts/run_gui.sh`.
 
 ## 화면 순서
 
