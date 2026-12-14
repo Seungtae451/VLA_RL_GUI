@@ -293,6 +293,9 @@ class Handler(BaseHTTPRequestHandler):
             return ob.list_configs(task()["vla"])
         if path == "/api/vla/ckpt_info":
             return ob.checkpoint_info(b.get("path") or task()["vla"].get("checkpoint", ""))
+        if path == "/api/vla/autofill":
+            rep, ok = jobs.apply_training_layout(project(), b.get("checkpoint", ""))
+            return {"report": rep, "ok": ok, "joints": vla_joint_check(task())}
         if path == "/api/vla/joints":
             return vla_joint_check(task())
         if path == "/api/rl/teacher":

@@ -89,7 +89,8 @@ Real_to_sim과 같은 방식(`claude` CLI, API 키 / 구독 토큰 / `claude aut
   - **train config**: 등록된 이름(`pi05_my_robot`, 화면의 **목록** 버튼) 또는 `path/to/file.py:변수이름`.
   - **norm stats**: 체크포인트 `assets/<asset_id>/` → `assets/` 안에 하나뿐인 것 → openpi `assets/<config>/<asset_id>/` 순서.
   - **오프라인**: PaliGemma 토크나이저는 `토크나이저 파일` 칸 → `~/.cache/openpi` → 옆 폴더의 `pi0.5_analyzer/third_party/paligemma/` 순서로 찾고, `gs://openpi-assets` norm stats는 받지 않습니다.
-- **state / action 관절 순서**가 학습 때와 같아야 합니다. 정규식(`^rj_dg_`)은 URDF 순서(rj_dg_1_1, 1_2, ...)로 펼칩니다. **관절 확인** 버튼이 몇 차원이 되는지 보여 줍니다. 예: `^torso_, ^right_arm_, ^left_arm_, ^rj_dg_, ^lj_dg_` = 60차원.
+- **관절 순서 · 카메라 · fps는 학습 설정에서 자동으로 읽습니다** (`학습 설정에서 자동으로`, 기본 켜짐): openpi config의 repack transform(데이터셋 키 → 정책 입력 키)과 LeRobot 데이터셋 `meta/info.json`의 state/action `names`, 이미지 크기, fps, `meta/tasks.jsonl`의 task 문장을 읽어 URDF 관절 이름에 맞춥니다 (`.pos` 같은 접미사는 무시). 데이터셋은 `데이터셋 폴더` 칸 → `$HF_LEROBOT_HOME/<repo_id>` → `~/.cache/huggingface/lerobot/<repo_id>` 순서로 찾습니다. 추론을 시작할 때마다 다시 읽고, 결과는 작업 로그와 4단계 화면(**지금 읽기**)에 나옵니다.
+- 데이터셋에 이름 목록이 없거나 URDF에 없는 이름이면 그 항목은 화면의 값을 씁니다. 직접 쓸 때 정규식(`^rj_dg_`)은 URDF 순서(rj_dg_1_1, 1_2, ...)로 펼칩니다. 예: `^torso_, ^right_arm_, ^left_arm_, ^rj_dg_, ^lj_dg_` = 60차원.
 
 ## Pi0.5 추론: 실시간 청킹(RTC)과 보기
 

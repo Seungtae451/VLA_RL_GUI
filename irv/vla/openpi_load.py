@@ -173,6 +173,110 @@ def create_policy(config: str, checkpoint: str, *, tokenizer: str = "", online: 
     return policy, cfg, facts
 
 
-if __name__ == "__main__":       # `python openpi_load.py configs` -> JSON line (the GUI's "목록" button)
+def _flatten(tree, prefix=()):
+    """RepackTransform structure -> [(policy key path tuple, dataset key)]."""
+    out = []
+    if isinstance(tree, dict):
+        for k, v in tree.items():
+            out += _flatten(v, prefix + (str(k),))
+    elif isinstance(tree, str):
+        out.append((prefix, tree))
+    return out
+
+
+def lerobot_root(repo_id: str, dataset: str = "") -> pathlib.Path | None:
+    """Where the training dataset lives: the given folder, $HF_LEROBOT_HOME/<repo_id>, ~/.cache/huggingface/lerobot/<repo_id>."""
+    cands = []
+    if dataset:
+        cands.append(pathlib.Path(dataset).expanduser())
+    if repo_id:
+        for base in (os.environ.get("HF_LEROBOT_HOME", ""),
+                     os.path.join(os.environ.get("HF_HOME", ""), "lerobot") if os.environ.get("HF_HOME") else "",
+                     "~/.cache/huggingface/lerobot"):
+            if base:
+                cands.append(pathlib.Path(base).expanduser() / repo_id)
+    for c in cands:
+        if (c / "meta" / "info.json").is_file():
+            return c.resolve()
+    return None
+
+
+def _names(feat):
+    n = (feat or {}).get("names")
+    if isinstance(n, dict):            # {"motors": [...]} (lerobot v2) or {"axes": [...]}
+        n = next((v for v in n.values() if isinstance(v, list)), None)
+    if isinstance(n, list) and n and all(isinstance(x, str) for x in n):
+        return n
+    return None
+
+
+def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
+    """Everything the simulator needs to feed this policy, read from the training setup itself:
+    the policy's input keys (from the config's repack transform: dataset key -> policy key), the dataset's state /
+    action names, camera keys and sizes, fps and task text (LeRobot meta/), horizon, action dim, norm stats dims."""
+    if not os.environ.get("IRV_OPENPI_ONLINE"):
+        install_offline_guard(os.environ.get("IRV_TOKENIZER", ""), [checkpoint] if checkpoint else [])
+    cfg = load_train_config(config)
+    data_config = cfg.data.create(cfg.assets_dirs, cfg.model)
+    repo_id = data_config.repo_id if isinstance(data_config.repo_id, str) else None
+    pairs = []
+    for t in data_config.repack_transforms.inputs:
+        if hasattr(t, "structure"):
+            pairs += _flatten(t.structure)
+    root = lerobot_root(repo_id or "", dataset)
+    info, tasks = {}, []
+    if root:
+        info = json.loads((root / "meta" / "info.json").read_text())
+        for fn in ("tasks.jsonl",):
+            f = root / "meta" / fn
+            if f.is_file():
+                tasks = [json.loads(x).get("task", "") for x in f.read_text().splitlines() if x.strip()]
+    feats = info.get("features", {})
+    ds_keys = set(feats)
+    state_src = next((d for p, d in pairs if p[-1] in ("state", "observation/state") or d == "observation.state"), None)
+    action_src = next((d for p, d in pairs if p[-1] in ("actions", "action")), None)
+    if not state_src and "observation.state" in feats:
+        state_src = "observation.state"
+    if not action_src:
+        action_src = next((k for k in data_config.action_sequence_keys if k in feats), "action" if "action" in feats else None)
+    state_key = next(("::".join(p) for p, d in pairs if d == state_src), "state" if pairs else "observation/state")
+    images = []
+    for p, d in pairs:
+        f = feats.get(d, {})
+        if f.get("dtype") in ("video", "image") or "image" in d:
+            shp = f.get("shape") or []
+            hw = [int(shp[0]), int(shp[1])] if len(shp) == 3 and shp[-1] in (1, 3) else ([int(shp[1]), int(shp[2])] if len(shp) == 3 else None)
+            images.append({"policy_key": "::".join(p), "dataset_key": d, "hw": hw})
+    if not pairs and feats:           # no repack transform: the policy reads dataset keys directly
+        images = [{"policy_key": k, "dataset_key": k, "hw": None} for k, f in feats.items() if f.get("dtype") in ("video", "image")]
+    tnames = [type(t).__name__ for t in data_config.data_transforms.inputs]
+    onames = [type(t).__name__ for t in data_config.data_transforms.outputs]
+    out = {"config": getattr(cfg, "name", config), "repo_id": repo_id, "dataset": str(root) if root else None,
+           "dataset_keys": sorted(ds_keys), "repack": [["::".join(p), d] for p, d in pairs],
+           "state": {"dataset_key": state_src, "policy_key": state_key, "names": _names(feats.get(state_src)),
+                     "dim": (feats.get(state_src, {}).get("shape") or [None])[0]},
+           "action": {"dataset_key": action_src, "names": _names(feats.get(action_src)),
+                      "dim": (feats.get(action_src, {}).get("shape") or [None])[0]},
+           "images": images, "fps": info.get("fps"), "tasks": tasks[:20], "robot_type": info.get("robot_type"),
+           "action_horizon": int(cfg.model.action_horizon), "model_action_dim": int(cfg.model.action_dim),
+           "data_inputs": tnames, "data_outputs": onames,
+           "delta_actions": "DeltaActions" in tnames, "prompt_from_task": bool(getattr(data_config, "prompt_from_task", False))}
+    if checkpoint:
+        ckpt = pathlib.Path(checkpoint).expanduser()
+        ns = sorted((ckpt / "assets").glob("**/norm_stats.json")) if (ckpt / "assets").is_dir() else []
+        if ns:
+            d = json.loads(ns[0].read_text())
+            d = d.get("norm_stats", d)
+            out["norm_dims"] = {k: len(v.get("mean", [])) for k, v in d.items()}
+    return out
+
+
+if __name__ == "__main__":
+    # python openpi_load.py                          -> registered configs (the GUI's "목록" button)
+    # python openpi_load.py describe CONFIG [CKPT] [DATASET]  -> the training layout (the GUI's "학습 설정에서 읽기")
     os.environ.setdefault("JAX_PLATFORMS", "cpu")
-    print("JSON " + json.dumps(list_configs(), ensure_ascii=False))
+    if len(sys.argv) > 2 and sys.argv[1] == "describe":
+        a = sys.argv[2:] + ["", ""]
+        print("JSON " + json.dumps(describe(a[0], a[1], a[2]), ensure_ascii=False, default=str))
+    else:
+        print("JSON " + json.dumps(list_configs(), ensure_ascii=False))

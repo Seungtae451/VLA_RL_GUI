@@ -145,6 +145,16 @@ class Manager:
 
         def fn(job):
             out.mkdir(parents=True, exist_ok=True)
+            if vla.get("auto_layout", True) and vla.get("train_config"):
+                job.log("학습 설정(openpi config + 데이터셋 meta)에서 관절 순서·카메라·fps 읽는 중 ...")
+                try:
+                    rep, ok = apply_training_layout(self.project, checkpoint)
+                    for line in rep:
+                        job.log("  " + line)
+                    if not ok:
+                        job.log("  관절 이름을 맞추지 못한 항목은 4단계 화면의 값을 그대로 씁니다.")
+                except Exception as e:  # noqa: BLE001 - the saved settings still work
+                    job.log(f"  학습 설정을 읽지 못해 저장된 설정을 씁니다: {e}")
             server = vla["server"]
             host, port = server.rsplit(":", 1)
             if vla.get("mode", "launch") == "launch":
@@ -226,6 +236,22 @@ class Manager:
                 _kill(p)
         threading.Thread(target=later, daemon=True).start()
         return True
+
+
+def apply_training_layout(project, checkpoint=""):
+    """Read the training layout in the openpi venv, write it into the project's task.json. Returns (report, ok)."""
+    from . import config, urdf
+    from .vla import layout
+    t = config.load(project)
+    desc = ob.describe(t["vla"], checkpoint or t["vla"].get("checkpoint", ""))
+    r2s = paths.real_to_sim_dir(t["scene"]["real_to_sim_dir"])
+    u = (r2s / t["scene"]["robot_urdf"]) if r2s else None
+    names = [j["name"] for j in urdf.joints(u)] if u and u.is_file() else []
+    if not names:
+        raise RuntimeError("로봇 URDF를 찾지 못했습니다 (Real_to_sim/robots/rby1_dg5f).")
+    new, rep, ok = layout.apply(t, desc, names)
+    config.save(new, project)
+    return rep, ok
 
 
 def _kill(p):

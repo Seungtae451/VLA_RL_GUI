@@ -1,0 +1,137 @@
+"""Turn the training layout (irv/vla/openpi_load.py describe: config repack transform + LeRobot meta) into the
+task settings the simulator uses, so nobody types joint orders by hand:
+
+  state / action names  -> vla.state_joints / vla.action_joints (URDF joint names, same order as the dataset)
+  repack transform      -> vla.state_key, vla.image_keys (policy key -> simulator camera)
+  image shapes          -> camera width / height
+  fps                   -> sim.control_hz (physics Hz adjusted so the control step is a whole number of physics steps)
+  dataset task text     -> vla.prompt when it is empty
+"""
+import copy
+import re
+
+SUFFIXES = (".pos", "_pos", ".position", "_position", ".q", "_q", ".angle", "_angle", "_joint", ".joint")
+PREFIXES = ("observation.state.", "observation.", "state.", "action.", "actions.", "joint.", "joints.")
+
+
+def _norm(n):
+    n = n.strip().lower()
+    for p in PREFIXES:
+        if n.startswith(p):
+            n = n[len(p):]
+    for s in SUFFIXES:
+        if n.endswith(s):
+            n = n[: -len(s)]
+    return n
+
+
+def match_names(names, urdf_names):
+    """Dataset names -> URDF joint names. Returns (matched list or None, unmatched names)."""
+    if not names:
+        return None, []
+    table = {}
+    for u in urdf_names:
+        table.setdefault(u.lower(), u)
+        table.setdefault(_norm(u), u)
+    out, missing = [], []
+    for n in names:
+        hit = table.get(n.lower()) or table.get(_norm(n))
+        if hit is None:
+            # "right_arm_joint_0" / "rarm_0" style: try removing "joint" and separators
+            k = re.sub(r"[^a-z0-9]", "", _norm(n).replace("joint", ""))
+            hit = next((u for u in urdf_names if re.sub(r"[^a-z0-9]", "", u.lower()) == k), None)
+        if hit is None:
+            missing.append(n)
+        else:
+            out.append(hit)
+    return (out if not missing else None), missing
+
+
+def camera_for(dataset_key):
+    """Simulator camera name for a dataset image key (head / wrist = right palm / wrist_left = left palm)."""
+    k = dataset_key.lower()
+    if "wrist" in k or "hand" in k or "palm" in k:
+        if "left" in k or re.search(r"(^|[^a-z])l(_|$)", k):
+            return "wrist_left"
+        return "wrist"
+    return "head"
+
+
+CAM_DEFAULTS = {
+    "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0], "focal_length": 18.0},
+    "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 12.0},
+    "wrist_left": {"parent": "ll_dg_palm", "pos": [0.0, 0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 12.0},
+}
+
+
+def physics_for(fps, physics_hz=120):
+    """Smallest physics rate >= physics_hz that is a whole multiple of fps."""
+    fps = int(round(fps))
+    k = max(1, -(-int(physics_hz) // fps))
+    return fps * k
+
+
+def apply(task, desc, urdf_names):
+    """(new task, report lines, ok). ok is False when the joint names could not be matched; then the joint lists
+    are left as they were and the report says which names were not found."""
+    t = copy.deepcopy(task)
+    v = t["vla"]
+    rep, ok = [], True
+    st, ac = desc.get("state") or {}, desc.get("action") or {}
+    rep.append(f"학습 config {desc.get('config')} · 데이터셋 {desc.get('dataset') or '못 찾음'} (repo_id {desc.get('repo_id')})")
+    for what, d, key in (("state", st, "state_joints"), ("action", ac, "action_joints")):
+        names = d.get("names")
+        if not names:
+            ok = False
+            rep.append(f"{what}: 데이터셋 meta/info.json에 '{d.get('dataset_key')}' 이름 목록이 없습니다 ({d.get('dim')}차원). "
+                       "관절 순서를 직접 넣어 주세요.")
+            continue
+        m, missing = match_names(names, urdf_names)
+        if m is None:
+            ok = False
+            rep.append(f"{what}: URDF에 없는 이름 {len(missing)}개: {', '.join(missing[:8])}{' ...' if len(missing) > 8 else ''}")
+            continue
+        v[key] = m
+        rep.append(f"{what} {len(m)}차원 ← {d.get('dataset_key')}: {' '.join(m[:6])} ... {m[-1]}")
+    if v.get("action_joints") == v.get("state_joints"):
+        v["action_joints"] = []
+    if st.get("policy_key"):
+        v["state_key"] = st["policy_key"]
+    imgs = desc.get("images") or []
+    if imgs:
+        keys, used = {}, {}
+        for im in imgs:
+            cam = camera_for(im["dataset_key"])
+            if cam in used:                          # two dataset cameras on one simulator camera: make another
+                cam = f"{cam}_{len(used)}"
+            used[cam] = im["dataset_key"]
+            keys[im["policy_key"]] = cam
+            c = t["cameras"].get(cam) or copy.deepcopy(CAM_DEFAULTS.get(cam.split("_")[0] if cam not in CAM_DEFAULTS else cam,
+                                                                       CAM_DEFAULTS["head"]))
+            c["enabled"] = True
+            if im.get("hw"):
+                c["height"], c["width"] = int(im["hw"][0]), int(im["hw"][1])
+            c.setdefault("width", 224)
+            c.setdefault("height", 224)
+            t["cameras"][cam] = c
+        v["image_keys"] = keys
+        for name, c in t["cameras"].items():         # cameras the policy does not read stay off (viewer is separate)
+            if name != "viewer" and name not in used:
+                c["enabled"] = False
+        rep.append("카메라: " + ", ".join(f"{used[c]} → {c} ({t['cameras'][c]['width']}x{t['cameras'][c]['height']})" for c in used))
+    if desc.get("fps"):
+        fps = int(round(float(desc["fps"])))
+        t["sim"]["control_hz"] = fps
+        t["sim"]["physics_hz"] = physics_for(fps, t["sim"].get("physics_hz", 120))
+        rep.append(f"제어 {fps} Hz (데이터셋 fps), 물리 {t['sim']['physics_hz']} Hz")
+    v["action"] = "absolute"          # openpi's output transforms already turn delta actions back into absolute
+    if desc.get("delta_actions"):
+        rep.append("학습은 delta action: openpi 출력 변환이 절대값으로 되돌리므로 시뮬레이터는 absolute로 받습니다")
+    if not (v.get("prompt") or "").strip() and desc.get("tasks"):
+        v["prompt"] = desc["tasks"][0]
+        rep.append(f"프롬프트: 데이터셋 task '{v['prompt']}'")
+    nd = desc.get("norm_dims") or {}
+    if nd and st.get("names") and nd.get("state") and nd["state"] != len(st["names"]):
+        rep.append(f"주의: norm stats state {nd['state']}차원 ≠ 데이터셋 state {len(st['names'])}차원")
+    v["layout_from_training"] = {"config": desc.get("config"), "dataset": desc.get("dataset"), "ok": ok}
+    return t, rep, ok

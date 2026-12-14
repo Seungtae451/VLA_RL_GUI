@@ -177,6 +177,12 @@ function vVla(){const v=S.task.vla, rc=v.rtc||{}, info=PICK.ckinfo, cfgs=PICK.co
  <div class=f>에피소드 수<input type=number id=veps value="${v.episodes}"></div><div class=f>제어 Hz (데이터셋 fps)<input type=number id=vhz value="${S.task.sim.control_hz}"></div>
  <div class=f>에피소드 길이 s<input type=number id=vlen value="${S.task.sim.episode_s}"></div></div>
  <div class=f style="margin-top:6px">프롬프트 (비우면 서버 메타데이터 또는 task 문장)<input class=w id=vpr value="${esc(v.prompt)}" placeholder="${esc(S.task.task_text)}"></div>
+ <h3 style="margin-top:12px">관절 순서 · 카메라 · fps</h3>
+ <p class=hint>학습에 쓴 openpi config의 repack transform과 LeRobot 데이터셋 <span class=mono>meta/info.json</span>의 state/action 이름에서 읽어 옵니다. 켜 두면 추론을 시작할 때마다 다시 읽습니다.</p>
+ <div class=row><label><input type=checkbox id=vauto ${v.auto_layout!==false?'checked':''}> 학습 설정에서 자동으로</label>
+ <label>데이터셋 폴더 (비우면 ~/.cache/huggingface/lerobot/&lt;repo_id&gt;)</label><input id=vds value="${esc(v.dataset||'')}" style="flex:1">
+ <button onclick="autofill()">지금 읽기</button></div>
+ ${PICK.layout?`<pre class=mono style="white-space:pre-wrap;margin:4px 0;color:${PICK.layout.ok?'var(--ok)':'var(--warn)'}">${esc(PICK.layout.report.join('\n'))}</pre>`:''}
  <div class=f>state 관절 순서 (쉼표, 정규식 가능, URDF 순서로 펼침 — 학습 때와 같아야 합니다)<input class="w mono" id=vsj value="${esc(v.state_joints.join(', '))}"></div>
  <div class=f>action 관절 순서 (비우면 state와 같음)<input class="w mono" id=vaj value="${esc((v.action_joints||[]).join(', '))}"></div>
  <div class=row><button onclick="checkJoints()">관절 확인</button><small>${jc?`state ${jline('state_joints')}<br>action ${jline('action_joints')}`:''}</small></div>
@@ -208,6 +214,7 @@ function readVla(){const sel=$('#vck').value, p=$('#vckp').value.trim(), d=$('#r
  openpi_dir:$('#vod').value.trim(),openpi_python:$('#vopy').value.trim(),tokenizer:$('#vtok').value.trim(),action:$('#vact').value,action_steps:num($('#vsteps').value),episodes:num($('#veps').value),prompt:$('#vpr').value,
  state_joints:$('#vsj').value.split(',').map(s=>s.trim()).filter(Boolean),action_joints:$('#vaj').value.split(',').map(s=>s.trim()).filter(Boolean),
  image_keys:JSON.parse($('#vik').value),launch_cmd:$('#vcmd').value.trim(),stream_ip:$('#vsip').value.trim(),
+ auto_layout:$('#vauto').checked,dataset:$('#vds').value.trim(),
  checkpoint_roots:$('#vroots').value.split(',').map(s=>s.trim()).filter(Boolean),
  rtc:{enabled:$('#rten').value=='1',timing:$('#rtim').value,delay_steps:(d==''||d=='auto')?'auto':num(d),min_exec:num($('#rsmin').value)||0,
   num_steps:num($('#rns').value)||10,beta:num($('#rbeta').value)??5,schedule:$('#rsch').value}},
@@ -216,6 +223,7 @@ async function saveVla(){try{await saveTask(readVla())}catch(e){toast(e.message,
 async function runVla(){try{const t=readVla();PICK.live=$('#vlive').checked;await api('/api/task',{task:t});await act(()=>api('/api/vla/run',{checkpoint:t.vla.checkpoint,episodes:t.vla.episodes,live:PICK.live}),PICK.live?'추론 시작: 로그의 스트림 주소로 연결하세요':'추론 테스트 시작')}catch(e){toast(e.message,'err')}}
 async function loadConfigs(){try{await api('/api/task',{task:readVla()});toast('openpi config 목록을 읽는 중 (수십 초)...');PICK.configs=await api('/api/vla/configs',{});toast(`config ${PICK.configs.configs.length}개`,'good');await load()}catch(e){toast(e.message,'err')}}
 async function ckInfo(){try{const t=readVla();await api('/api/task',{task:t});PICK.ckinfo=await api('/api/vla/ckpt_info',{path:t.vla.checkpoint});await load()}catch(e){toast(e.message,'err')}}
+async function autofill(){try{const t=readVla();await api('/api/task',{task:t});toast('학습 설정 읽는 중 (openpi import에 수십 초)...');const r=await api('/api/vla/autofill',{checkpoint:t.vla.checkpoint});PICK.layout=r;PICK.joints=r.joints;toast(r.ok?'학습 설정을 적용했습니다':'일부 항목은 직접 확인이 필요합니다',r.ok?'good':'err');await load()}catch(e){toast(e.message,'err')}}
 async function checkJoints(){try{await api('/api/task',{task:readVla()});PICK.joints=await api('/api/vla/joints',{});await load()}catch(e){toast(e.message,'err')}}
 
 // ---------------------------------------------------------------- 5. rl

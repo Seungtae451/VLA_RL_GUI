@@ -162,6 +162,34 @@ def _client_import(openpi_dir):
     return websocket_client_policy
 
 
+def put(obs, key, value):
+    """Policy input keys from the config's repack transform: "images::cam_high" is obs["images"]["cam_high"],
+    "observation/image" (libero style) stays one flat key."""
+    parts = key.split("::")
+    d = obs
+    for p in parts[:-1]:
+        d = d.setdefault(p, {})
+    d[parts[-1]] = value
+
+
+def describe(vla, checkpoint="", timeout=300):
+    """The training layout read in the person's openpi venv (irv/vla/openpi_load.py describe)."""
+    import json
+    argv = [openpi_python(vla), str(LOADER_SCRIPT), "describe", vla.get("train_config", ""), str(checkpoint or ""),
+            str(resolve(vla["dataset"])) if (vla.get("dataset") or "").strip() else ""]
+    env = openpi_env("cpu")
+    if (vla.get("tokenizer") or "").strip():
+        env["IRV_TOKENIZER"] = str(resolve(vla["tokenizer"]))
+    if vla.get("online"):
+        env["IRV_OPENPI_ONLINE"] = "1"
+    r = subprocess.run(argv, cwd=str(resolve(vla.get("openpi_dir", "~/openpi"))), capture_output=True, text=True,
+                       timeout=timeout, env=env)
+    line = next((ln for ln in r.stdout.splitlines() if ln.startswith("JSON ")), None)
+    if not line:
+        raise RuntimeError("학습 설정을 읽지 못했습니다:\n" + (r.stderr or r.stdout)[-1500:])
+    return json.loads(line[5:])
+
+
 class Pi05Client:
     """Observation -> action chunk. Keys follow the config (vla.image_keys, vla.state_key) unless the server metadata
     (Real_to_sim's openpi_serve.py: joints, state_index, camera, prompt, fps) says otherwise."""
@@ -185,11 +213,12 @@ class Pi05Client:
         rtc: None, or {"prev_actions": [L, D], "inference_delay": d, "start_index": s} (irv/vla/rtc_server.py).
         Returns the action chunk [H, D_out]; the whole reply (timing, rtc info) stays in self.last."""
         import numpy as np
-        obs = {self.vla.get("state_key", "observation/state"): np.asarray(state, np.float32), "prompt": prompt}
+        obs = {"prompt": prompt}
+        put(obs, self.vla.get("state_key", "observation/state"), np.asarray(state, np.float32))
         cams = dict(self.vla.get("image_keys", {}))
         for key, cam in cams.items():
             if cam in images:
-                obs[key] = np.asarray(images[cam], np.uint8)
+                put(obs, key, np.asarray(images[cam], np.uint8))
         if rtc is not None:
             obs["rtc"] = {"prev_actions": np.asarray(rtc["prev_actions"], np.float32),
                           "inference_delay": int(rtc["inference_delay"]), "start_index": int(rtc["start_index"])}

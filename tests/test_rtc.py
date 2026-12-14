@@ -1,5 +1,6 @@
 """Real-time chunking client logic, viewer camera, config migration (numpy only, no Isaac / openpi)."""
 import math
+import re
 import sys
 import time
 import unittest
@@ -158,6 +159,75 @@ class ViewCam(unittest.TestCase):
         d = [c["target"][i] - c["eye"][i] for i in range(3)]
         yaw = math.radians(c["rpy_deg"][2])
         self.assertGreater(d[0] * math.cos(yaw) + d[1] * math.sin(yaw), 0)
+
+
+URDF = Path(__file__).resolve().parents[2] / "Real_to_sim/robots/rby1_dg5f/rby1_dg5f.urdf"
+
+
+@unittest.skipUnless(URDF.is_file(), "Real_to_sim URDF not next to this repository")
+class Layout(unittest.TestCase):
+    """Joint order / cameras / fps from the training layout (openpi_load.describe output)."""
+
+    def setUp(self):
+        from irv import urdf
+        self.names = [j["name"] for j in urdf.joints(URDF)]
+        order = [n for n in self.names if re.match(r"^(torso_|right_arm_|left_arm_|rj_dg_|lj_dg_)", n)]
+        self.order60 = order
+        self.desc = {
+            "config": "pi05_rby1_60", "repo_id": "me/rby1", "dataset": "/data/rby1", "fps": 30,
+            "tasks": ["put the orange box in the black box"],
+            "state": {"dataset_key": "observation.state", "policy_key": "observation/state",
+                      "names": [f"{n}.pos" for n in order], "dim": 60},
+            "action": {"dataset_key": "action", "names": list(order), "dim": 60},
+            "images": [{"policy_key": "images::cam_high", "dataset_key": "observation.images.head", "hw": [240, 320]},
+                       {"policy_key": "images::cam_left_wrist", "dataset_key": "observation.images.left_wrist", "hw": [240, 320]},
+                       {"policy_key": "images::cam_right_wrist", "dataset_key": "observation.images.right_wrist", "hw": [240, 320]}],
+            "delta_actions": True, "norm_dims": {"state": 60, "actions": 60}}
+
+    def test_60d(self):
+        from irv.vla import layout
+        t, rep, ok = layout.apply(config.default(), self.desc, self.names)
+        self.assertTrue(ok, rep)
+        self.assertEqual(len(t["vla"]["state_joints"]), 60)
+        self.assertEqual(t["vla"]["state_joints"], self.order60)
+        self.assertEqual(t["vla"]["action_joints"], [])               # same as state
+        self.assertEqual(t["vla"]["image_keys"], {"images::cam_high": "head", "images::cam_left_wrist": "wrist_left",
+                                                  "images::cam_right_wrist": "wrist"})
+        self.assertEqual((t["cameras"]["wrist_left"]["parent"], t["cameras"]["head"]["width"]), ("ll_dg_palm", 320))
+        self.assertTrue(t["cameras"]["wrist"]["enabled"])
+        self.assertEqual((t["sim"]["control_hz"], t["sim"]["physics_hz"] % 30), (30, 0))
+        self.assertEqual(t["vla"]["action"], "absolute")
+        self.assertEqual(t["vla"]["prompt"], "put the orange box in the black box")
+
+    def test_unknown_names_keep_settings(self):
+        from irv.vla import layout
+        d = dict(self.desc, state={"dataset_key": "observation.state", "policy_key": "state", "names": None, "dim": 60})
+        base = config.default()
+        t, rep, ok = layout.apply(base, d, self.names)
+        self.assertFalse(ok)
+        self.assertEqual(t["vla"]["state_joints"], base["vla"]["state_joints"])
+        self.assertTrue(any("이름 목록이 없습니다" in r for r in rep))
+
+    def test_nested_keys(self):
+        obs = {}
+        ob.put(obs, "images::cam_high", 1)
+        ob.put(obs, "observation/image", 2)
+        self.assertEqual(obs, {"images": {"cam_high": 1}, "observation/image": 2})
+
+    def test_real_describe_output(self):
+        """Output of openpi_load.py describe on the real pi05_libero config with a small LeRobot meta (see PR)."""
+        import json
+        from irv.vla import layout
+        desc = {"config": "pi05_libero", "dataset": "/tmp/ds", "fps": 30, "tasks": ["t"],
+                "state": {"dataset_key": "state", "policy_key": "observation/state",
+                          "names": ["right_arm_0.pos", "rj_dg_1_1.pos"], "dim": 2},
+                "action": {"dataset_key": "actions", "names": ["right_arm_0", "rj_dg_1_1"], "dim": 2},
+                "images": [{"policy_key": "observation/image", "dataset_key": "image", "hw": [256, 256]},
+                           {"policy_key": "observation/wrist_image", "dataset_key": "wrist_image", "hw": [256, 256]}]}
+        t, rep, ok = layout.apply(config.default(), json.loads(json.dumps(desc)), self.names)
+        self.assertTrue(ok)
+        self.assertEqual(t["vla"]["image_keys"], {"observation/image": "head", "observation/wrist_image": "wrist"})
+        self.assertEqual(t["vla"]["state_joints"], ["right_arm_0", "rj_dg_1_1"])
 
 
 class ConfigMigration(unittest.TestCase):
