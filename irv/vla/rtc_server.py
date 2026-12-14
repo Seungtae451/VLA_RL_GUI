@@ -36,6 +36,9 @@ import numpy as np
 if sys.path and sys.path[0] and pathlib.Path(sys.path[0]).resolve() == pathlib.Path(__file__).resolve().parent:
     sys.path.pop(0)     # run as a script: do not let this folder's modules shadow openpi's imports
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[2]))
+for _p in (pathlib.Path.cwd() / "src", pathlib.Path.cwd()):
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.append(str(_p))
 from irv.vla.rtc import guidance_weight, prefix_weights  # noqa: E402  (numpy only)
 
 log = logging.getLogger("rtc_server")

@@ -21,6 +21,9 @@ import time
 REPO = pathlib.Path(__file__).resolve().parents[2]
 if sys.path and sys.path[0] and pathlib.Path(sys.path[0]).resolve() == pathlib.Path(__file__).resolve().parent:
     sys.path.pop(0)     # run as a script: do not let this folder's modules shadow openpi's imports
+for _p in (pathlib.Path.cwd() / "src", pathlib.Path.cwd()):   # cwd = openpi folder: its own modules, as `uv run` sees them
+    if _p.is_dir() and str(_p) not in sys.path:
+        sys.path.append(str(_p))
 
 
 def log(msg: str) -> None:
@@ -276,7 +279,6 @@ def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
 if __name__ == "__main__":
     # python openpi_load.py                          -> registered configs (the GUI's "목록" button)
     # python openpi_load.py describe CONFIG [CKPT] [DATASET]  -> the training layout (the GUI's "학습 설정에서 읽기")
-    os.environ.setdefault("JAX_PLATFORMS", "cpu")
     if len(sys.argv) > 2 and sys.argv[1] == "describe":
         a = sys.argv[2:] + ["", ""]
         print("JSON " + json.dumps(describe(a[0], a[1], a[2]), ensure_ascii=False, default=str))
