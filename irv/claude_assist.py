@@ -23,10 +23,10 @@ import subprocess
 import time
 from pathlib import Path
 
-from .paths import CACHE, DATA, ROOT, real_to_sim_dir
+from . import paths
+from .paths import ROOT, real_to_sim_dir
 
 KEY_FILES = [Path.home() / ".config/vla_rl_gui/anthropic_key", Path.home() / ".config/real2sim_gui/anthropic_key"]
-LEDGER = DATA / "claude_calls.jsonl"
 
 
 class ClaudeUnavailable(RuntimeError):
@@ -103,7 +103,12 @@ def _iso(mode):
     return {"api_key": ["--bare"], "token": ["--setting-sources", "project,local"]}.get(mode, [])
 
 
+def _ledger():
+    return paths.DATA / "claude_calls.jsonl"
+
+
 def _today_calls():
+    LEDGER = _ledger()
     if not LEDGER.is_file():
         return 0
     day = time.strftime("%Y-%m-%d")
@@ -118,6 +123,7 @@ def _today_calls():
 
 
 def _log(entry):
+    LEDGER = _ledger()
     LEDGER.parent.mkdir(parents=True, exist_ok=True)
     entry.update(t=time.strftime("%Y-%m-%dT%H:%M:%S"), day=time.strftime("%Y-%m-%d"))
     with open(LEDGER, "a", encoding="utf-8") as f:
@@ -125,6 +131,7 @@ def _log(entry):
 
 
 def usage():
+    LEDGER = _ledger()
     rows = []
     if LEDGER.is_file():
         for line in LEDGER.read_text("utf-8").splitlines()[-200:]:
@@ -152,7 +159,7 @@ def ask_json(purpose, prompt, project="default", model="", max_calls=5, timeout=
     if Key.value == "" and not os.environ.get("ANTHROPIC_API_KEY"):
         Key.load()
     h = hashlib.sha256(json.dumps([purpose, prompt, model]).encode()).hexdigest()[:24]
-    cf = CACHE / "claude" / f"{purpose}-{h}.json"
+    cf = paths.CACHE / "claude" / f"{purpose}-{h}.json"
     if cf.is_file() and not force:
         ans = json.loads(cf.read_text("utf-8"))
         _log({"purpose": purpose, "cached": True, "hash": h, "project": project})

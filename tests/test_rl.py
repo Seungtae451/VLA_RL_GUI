@@ -6,7 +6,10 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-import torch  # noqa: E402
+try:
+    import torch  # noqa: E402
+except ImportError:  # the GUI .venv has no torch; training runs in Isaac Sim's python
+    raise unittest.SkipTest("torch not installed")
 
 from irv import config, reward  # noqa: E402
 from irv.rl import teacher_student as ts  # noqa: E402
