@@ -5,7 +5,7 @@ Runs inside the person's openpi virtualenv (<openpi>/.venv/bin/python, cwd = ope
 
   load_train_config("pi05_my_robot")             openpi's registered config (training.config.get_config)
   load_train_config("path/to/file.py:VAR")       a TrainConfig defined in a file (default variable CONFIG)
-  resolve_norm_stats(cfg, data_config, ckpt)     norm stats in the order openpi itself would find them
+  resolve_norm_stats(cfg, data_config, ckpt, ds) norm stats in the order openpi itself would find them, else computed
   install_offline_guard(tokenizer, roots)        no internet needed (PaliGemma tokenizer / gs:// assets)
   create_policy(config, checkpoint, ...)         policy_config.create_trained_policy with the above
 """
@@ -67,9 +67,11 @@ def list_configs() -> dict:
     return {"python": sys.executable, "configs": out}
 
 
-def resolve_norm_stats(cfg, data_config, ckpt: pathlib.Path):
+def resolve_norm_stats(cfg, data_config, ckpt: pathlib.Path, dataset: str = ""):
     """1. <ckpt>/assets/<asset_id>/norm_stats.json (what serve_policy uses)  2. the only norm_stats.json under
-    <ckpt>/assets/ (asset_id in the config differs)  3. the config's own assets (openpi/assets/<config>/<asset_id>)."""
+    <ckpt>/assets/ (asset_id in the config differs)  3. the config's own assets (openpi/assets/<config>/<asset_id>)
+    4. computed from the training dataset (the given folder, else the config's repo_id in the LeRobot cache) like
+    openpi's scripts/compute_norm_stats.py, saved once under NORM_CACHE and reused."""
     from openpi.shared import normalize
 
     asset_id = data_config.asset_id
@@ -94,8 +96,84 @@ def resolve_norm_stats(cfg, data_config, ckpt: pathlib.Path):
         log(f"norm stats: 체크포인트에 없어서 openpi assets 폴더의 것을 씁니다 ({src})")
         return data_config.norm_stats, f"openpi-assets:{src}"
     tried.append(str(pathlib.Path(cfg.assets_dirs) / (asset_id or "?") / "norm_stats.json"))
-    raise SystemExit("NORMSTATS: norm stats 를 찾지 못했습니다. 찾아본 곳: " + " , ".join(tried) +
-                     " . 학습한 PC 의 체크포인트 assets/ 폴더를 같이 복사했는지 확인하세요.")
+    repo_id = data_config.repo_id if isinstance(data_config.repo_id, str) else ""
+    root = lerobot_root(repo_id, dataset)
+    cache = norm_cache_dir(cfg, data_config, root)
+    if (cache / "norm_stats.json").is_file():
+        log(f"norm stats: 체크포인트/config 에 없어서 전에 데이터셋으로 계산한 것을 씁니다 ({cache}/norm_stats.json)")
+        return normalize.load(cache), f"computed:{cache}"
+    if root is None:
+        raise SystemExit("NORMSTATS: norm stats 를 찾지 못했고, 다시 계산할 학습 데이터셋도 찾지 못했습니다. 찾아본 곳: "
+                         + " , ".join(tried) + f" . GUI 4단계의 '데이터셋 폴더'에 LeRobot 데이터셋(meta/info.json 이 있는 "
+                         f"폴더, repo_id={repo_id or '?'})을 넣으면 그 데이터로 계산합니다.")
+    return compute_norm_stats(cfg, data_config, root, repo_id, cache), f"computed:{cache}"
+
+
+NORM_CACHE = REPO / "computed_norm_stats"
+
+
+def norm_cache_dir(cfg, data_config, root):
+    import hashlib
+    key = f"{getattr(cfg, 'name', '')}|{data_config.asset_id}|{root}"
+    tag = hashlib.sha1(key.encode()).hexdigest()[:10]
+    name = "".join(ch if ch.isalnum() or ch in "-_." else "_" for ch in str(getattr(cfg, "name", "config")))
+    return NORM_CACHE / f"{name}_{tag}"
+
+
+def _lerobot_classes():
+    try:  # lerobot pinned by openpi (v2.1 datasets)
+        from lerobot.common.datasets import lerobot_dataset as m
+    except ImportError:  # newer lerobot
+        from lerobot.datasets import lerobot_dataset as m
+    return m.LeRobotDataset, m.LeRobotDatasetMetadata
+
+
+def _to_numpy(tree):
+    if isinstance(tree, dict):
+        return {k: _to_numpy(v) for k, v in tree.items()}
+    if hasattr(tree, "detach"):
+        return tree.detach().cpu().numpy()
+    return tree
+
+
+def compute_norm_stats(cfg, data_config, root, repo_id, out_dir, max_frames=None):
+    """openpi scripts/compute_norm_stats.py on the training dataset: repack + data input transforms, RunningStats on
+    state / action chunks. Like pi0.5_analyzer, up to IRV_NORM_FRAMES (default 20000) evenly spaced frames."""
+    import numpy as np
+    from openpi import transforms as _transforms
+    from openpi.shared import normalize
+
+    max_frames = int(max_frames or os.environ.get("IRV_NORM_FRAMES", 20000))
+    LeRobotDataset, LeRobotDatasetMetadata = _lerobot_classes()
+    repo_id = repo_id or root.name
+    meta = LeRobotDatasetMetadata(repo_id, root=root)
+    H = int(cfg.model.action_horizon)
+    keys = list(data_config.action_sequence_keys)
+    ds = LeRobotDataset(repo_id, root=root, delta_timestamps={k: [t / meta.fps for t in range(H)] for k in keys})
+    tf = _transforms.compose([*data_config.repack_transforms.inputs, *data_config.data_transforms.inputs])
+    prompt_tf = _transforms.PromptFromLeRobotTask(meta.tasks) if getattr(data_config, "prompt_from_task", False) else None
+    n = len(ds)
+    idx = np.unique(np.linspace(0, n - 1, min(n, max_frames)).astype(int))
+    log(f"norm stats 가 없어서 데이터셋으로 계산합니다: {root} ({len(idx)} / {n} 프레임, 처음 한 번만)")
+    stats = {"state": normalize.RunningStats(), "actions": normalize.RunningStats()}
+    buf = {k: [] for k in stats}
+    for i, j in enumerate(idx):
+        item = _to_numpy(ds[int(j)])
+        if prompt_tf is not None:
+            item = prompt_tf(item)
+        item = tf(item)
+        for k in stats:
+            buf[k].append(np.asarray(item[k], np.float32))
+        if len(buf["state"]) >= 256 or i == len(idx) - 1:
+            for k in stats:
+                stats[k].update(np.stack(buf[k]))
+                buf[k] = []
+        if i % 1000 == 0:
+            log(f"  norm stats {i}/{len(idx)}")
+    ns = {k: s.get_statistics() for k, s in stats.items()}
+    normalize.save(out_dir, ns)
+    log(f"계산한 norm stats 저장: {out_dir}/norm_stats.json (다음부터 이 파일을 씁니다)")
+    return ns
 
 
 TOKENIZER_URL = "gs://big_vision/paligemma_tokenizer.model"
@@ -159,7 +237,7 @@ def install_offline_guard(tokenizer: str = "", search_roots=()) -> None:
 
 
 def create_policy(config: str, checkpoint: str, *, tokenizer: str = "", online: bool = False, num_steps: int = 10,
-                  default_prompt: str | None = None):
+                  default_prompt: str | None = None, dataset: str = ""):
     """(policy, train_config, facts) built like serve_policy / pi0.5_analyzer's open-loop test."""
     from openpi.policies import policy_config
 
@@ -170,7 +248,7 @@ def create_policy(config: str, checkpoint: str, *, tokenizer: str = "", online: 
         install_offline_guard(tokenizer, [str(ckpt), str(ckpt.parent), str(ckpt.parent.parent), str(pathlib.Path.cwd())])
     cfg = load_train_config(config)
     data_config = cfg.data.create(cfg.assets_dirs, cfg.model)
-    norm_stats, ns_source = resolve_norm_stats(cfg, data_config, ckpt)
+    norm_stats, ns_source = resolve_norm_stats(cfg, data_config, ckpt, dataset)
     log(f"config={getattr(cfg, 'name', config)}  model={type(cfg.model).__name__} pi05={getattr(cfg.model, 'pi05', '?')}  "
         f"H={cfg.model.action_horizon}  action_dim={cfg.model.action_dim}")
     log("정책 로드 중 ...")

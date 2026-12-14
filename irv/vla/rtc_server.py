@@ -274,6 +274,7 @@ def main():
     ap.add_argument("--default-prompt", default=None)
     ap.add_argument("--tokenizer", default="", help="paligemma_tokenizer.model (empty: openpi cache / pi0.5_analyzer copy)")
     ap.add_argument("--online", action="store_true", help="let openpi download missing files")
+    ap.add_argument("--dataset", default="", help="LeRobot dataset folder: norm stats are computed from it when missing")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, force=True)
 
@@ -284,7 +285,8 @@ def main():
         cuda_check("Pi0.5 정책 서버 (PyTorch 체크포인트)")
 
     policy, _cfg, facts = create_policy(a.config, a.checkpoint, tokenizer=a.tokenizer, online=a.online,
-                                        num_steps=a.num_steps, default_prompt=a.default_prompt)
+                                        num_steps=a.num_steps, default_prompt=a.default_prompt,
+                                        dataset=a.dataset)
     rp = RTCPolicy(policy, a.num_steps, a.beta, a.schedule)
     meta = dict(policy.metadata or {})
     meta.update(facts)
