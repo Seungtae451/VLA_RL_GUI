@@ -481,5 +481,38 @@ class Uninstance(unittest.TestCase):
         self.assertTrue(UsdGeom.Camera.Define(stage, "/World/Scene/Robot/link/cam").GetPrim().IsValid())
 
 
+class PrefixFallback(unittest.TestCase):
+    """Training transforms that reject output-space actions: RTC uses the previous raw chunk instead of failing."""
+
+    def test_transform_error_falls_back_to_last_raw(self):
+        try:
+            import jax  # noqa: F401
+        except ImportError:
+            self.skipTest("no jax")
+        from irv.vla import rtc_server
+        rp = object.__new__(rtc_server.RTCPolicy)
+        H, A = 10, 32
+
+        def transform(d):
+            if "actions" in d:
+                raise ValueError("operands could not be broadcast together with shapes (60,) (27,)")
+            return {"state": np.zeros(A, np.float32)}
+        rp.p = type("P", (), {"_input_transform": staticmethod(transform)})()
+        rp.H, rp.A, rp.schedule, rp.prefix_source = H, A, "exp", "?"
+        rp.last_raw = np.arange(H * A, dtype=np.float32).reshape(H, A)
+        seen = {}
+
+        def run(inputs, y=None, w=None):
+            seen["y"] = y
+            return {"actions": np.zeros((H, 60))}
+        rp._run = run
+        out = rp.infer({"state": np.zeros(60), "rtc": {"prev_actions": np.zeros((6, 60)), "inference_delay": 2,
+                                                       "start_index": 4}})
+        self.assertTrue(out["rtc"]["used"])
+        self.assertEqual(out["rtc"]["prefix_source"], "last_raw")
+        self.assertIn("broadcast", out["rtc"]["transform_error"])
+        np.testing.assert_array_equal(seen["y"][0], rp.last_raw[4])
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -211,9 +211,20 @@ class RTCPolicy:
         D = prev.shape[1]
         prev_full = np.concatenate([prev[:L], np.repeat(prev[L - 1:L], self.H - L, axis=0)], axis=0)
 
-        # the previous actions through the training transforms = the model's own action space
-        inputs = self.p._input_transform(jax.tree.map(lambda x: x, {**obs, "actions": prev_full}))
-        y = inputs.pop("actions", None)
+        # the previous actions through the training transforms = the model's own action space. Some training
+        # transforms (e.g. a fork whose dataset actions are not the policy's output layout) cannot take the
+        # output-space actions back: then the model's own previous raw chunk, shifted by what was executed, is used.
+        y, why = None, ""
+        try:
+            inputs = self.p._input_transform(jax.tree.map(lambda x: x, {**obs, "actions": prev_full}))
+            y = inputs.pop("actions", None)
+        except Exception as e:  # noqa: BLE001
+            why = f"{type(e).__name__}: {e}"
+            if why != getattr(self, "_prefix_warned", ""):
+                self._prefix_warned = why
+                print(f"[rtc] previous actions do not go through the input transforms ({why}); "
+                      "using the previous raw chunk instead", flush=True)
+            inputs = self.p._input_transform(jax.tree.map(lambda x: x, obs))
         if y is not None:
             self.prefix_source = "transforms"
             y = np.asarray(y, np.float32)[: self.H]
@@ -222,12 +233,14 @@ class RTCPolicy:
             y = np.concatenate([self.last_raw[s:], np.repeat(self.last_raw[-1:], s, axis=0)], axis=0)[: self.H]
         else:
             out = self._run(inputs)
-            out["rtc"] = {"used": False, "why": "no prefix: the input transforms drop actions"}
+            out["rtc"] = {"used": False, "why": why or "no prefix: the input transforms drop actions"}
             return out
         A = y.shape[-1]
         w = prefix_weights(d, L, self.H, self.schedule)[:, None] * (np.arange(A) < min(D, A))[None, :].astype(np.float32)
         out = self._run(inputs, y, w)
         out["rtc"] = {"used": True, "delay": d, "overlap": L, "prefix_source": self.prefix_source}
+        if why:
+            out["rtc"]["transform_error"] = why
         return out
 
     @property
