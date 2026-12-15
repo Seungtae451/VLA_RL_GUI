@@ -99,7 +99,7 @@ try:
     pacer = rtc_mod.Pacer(hz if (LIVE or rc["timing"] == "realtime") else 0)
     obs, _ = env.reset()
     for ep in range(episodes):
-        rec = {"teacher_obs": [], "rl_action": [], "ctrl_joint_pos": [], "vla_action": [], "vla_state": []}
+        rec = {"teacher_obs": [], "rl_action": [], "ctrl_joint_pos": [], "vla_action": [], "vla_state": [], "act_pos": []}
         frames = []
         vision = []          # (step, {model image key: image}, masks): what the policy got at each inference
         cur = {}
@@ -148,6 +148,7 @@ try:
             rec["teacher_obs"].append(obs["teacher"][0].cpu().numpy())
             rec["ctrl_joint_pos"].append(q[env.ctrl_ids].cpu().numpy())
             rec["vla_state"].append(q[env.vla_ids].cpu().numpy())
+            rec["act_pos"].append(q[env.act_ids].cpu().numpy())
             full = env.q_target.clone()
             full[:, env.act_ids] = tgt
             rec["rl_action"].append(env.rl_from_targets(full[:, env.ctrl_ids])[0].cpu().numpy())
@@ -189,9 +190,18 @@ try:
                 vis_vid, how = write_video(out / f"episode_{ep:03d}_vision.mp4", tiles, fps=max(1, round(per_s)))
                 print(f"정책 입력 영상: {vis_vid or '저장 못 함'} ({kind}, {how})", flush=True)
         lat = [x["latency_ms"] for x in runner.log[1:]] or [x["latency_ms"] for x in runner.log]
+        from irv import joint_report as jr
+        kp = None
+        for attr in ("joint_stiffness", "default_joint_stiffness"):
+            v = getattr(env.robot.data, attr, None)
+            if v is not None:
+                kp = lc.T(v)[0][env.act_ids].cpu().numpy()
+                break
+        jrep = jr.report(env.act_names, np.stack(rec["vla_action"]), np.stack(rec["act_pos"]), kp)
+        print("관절 부위별 움직임 (rad):\n  " + "\n  ".join(jr.lines(jrep)), flush=True)
         status["episodes"].append({
             "episode": ep, "success": succ, "steps": steps, "seconds": round(time.time() - t0, 1), "video": vid,
-            "vision_video": vis_vid,
+            "vision_video": vis_vid, "joints": jrep,
             "inferences": len(runner.log), "latency_ms": round(float(np.mean(lat)), 1) if lat else None,
             "delays": sorted({x["delay"] for x in runner.log}), "smoothness": jumps(rec["vla_action"], switches),
             "rtc_used": bool(getattr(client, "last", {}).get("rtc", {}).get("used")),

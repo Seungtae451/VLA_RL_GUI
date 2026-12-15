@@ -741,5 +741,24 @@ class CameraMounts(unittest.TestCase):
         self.assertEqual(config.load(path=f)["cameras"]["head"]["rpy_deg"], [0.0, 20.0, 0.0])
 
 
+class JointReport(unittest.TestCase):
+    """Tells 'the policy does not move it' from 'the robot does not follow'."""
+
+    def test_verdicts(self):
+        from irv import joint_report as jr
+        names = ["torso_0", "torso_1", "right_arm_0", "left_arm_0", "rj_dg_1_1", "lj_dg_1_1"]
+        t = np.linspace(0, 1, 50)[:, None]
+        cmd = np.hstack([t * 0.5, t * 0.5, t * 0.8, t * 0.005, t * 1.0, t * 0.6])
+        pos = np.hstack([t * 0.01, t * 0.01, t * 0.78, t * 0.005, t * 0.95, t * 0.6])
+        kp = np.array([1e4, 1e4, 1e4, 1e4, 1e3, 0.0])
+        r = jr.report(names, cmd, pos, kp)
+        self.assertIn("안 따라감", r["torso"]["verdict"])
+        self.assertEqual(r["right_arm"]["verdict"], "정상")
+        self.assertIn("정책이 거의 안 움직임", r["left_arm"]["verdict"])
+        self.assertEqual(r["left_arm"]["still_joints"], ["left_arm_0"])
+        self.assertIn("stiffness 0", r["left_hand"]["verdict"])
+        self.assertEqual(len(list(jr.lines(r))), 6)
+
+
 if __name__ == "__main__":
     unittest.main()
