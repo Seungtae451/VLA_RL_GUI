@@ -116,3 +116,47 @@ def write_video(path, frames, fps):
             os.remove(gif)
         errors.append(f"gif: {e}")
     return None, " / ".join(errors)
+
+
+def tile(images, masks=None, title="", cell=224):
+    """{name: HxWx3 uint8} -> one frame: each image scaled to `cell` px high (aspect kept), side by side, with its
+    name above it ('(mask off)' when the model is told to ignore it). Text needs Pillow; without it, no labels."""
+    masks = masks or {}
+    cols = []
+    for name, im in images.items():
+        im = np.asarray(im, np.uint8)
+        if im.ndim == 2:
+            im = np.repeat(im[..., None], 3, -1)
+        im = im[..., :3]
+        h, w = im.shape[:2]
+        nw = max(1, int(round(w * cell / max(h, 1))))
+        yi = (np.arange(cell) * h // cell).clip(0, h - 1)
+        xi = (np.arange(nw) * w // nw).clip(0, w - 1)
+        im = im[yi][:, xi]
+        if masks.get(name) is False:
+            im = (im * 0.35).astype(np.uint8)
+        cols.append((f"{name}{' (mask off)' if masks.get(name) is False else ''} {w}x{h}", im))
+    if not cols:
+        return None
+    pad, head = 4, 18
+    W = sum(c[1].shape[1] for c in cols) + pad * (len(cols) + 1)
+    H = cell + head + pad * 2 + (head if title else 0)
+    canvas = np.full((H, W, 3), 24, np.uint8)
+    x, y0 = pad, pad + head + (head if title else 0)
+    for _, im in cols:
+        canvas[y0:y0 + cell, x:x + im.shape[1]] = im
+        x += im.shape[1] + pad
+    try:
+        from PIL import Image, ImageDraw
+        pil = Image.fromarray(canvas)
+        dr = ImageDraw.Draw(pil)
+        x = pad
+        if title:
+            dr.text((pad, pad), title, fill=(255, 255, 255))
+        for label, im in cols:
+            dr.text((x, pad + (head if title else 0)), label, fill=(230, 230, 120))
+            x += im.shape[1] + pad
+        canvas = np.asarray(pil)
+    except Exception:  # noqa: BLE001
+        pass
+    return canvas

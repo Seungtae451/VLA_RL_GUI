@@ -101,6 +101,7 @@ try:
     for ep in range(episodes):
         rec = {"teacher_obs": [], "rl_action": [], "ctrl_joint_pos": [], "vla_action": [], "vla_state": []}
         frames = []
+        vision = []          # (step, {model image key: image}, masks): what the policy got at each inference
         cur = {}
 
         def observe():
@@ -113,11 +114,17 @@ try:
         def infer(prev, d, s):
             """prev: absolute joint targets [L, D] (or None) -> new chunk of absolute joint targets [H, D]."""
             snap = dict(cur)
+            snap_step = steps
             r = None
             if prev is not None and rc["enabled"]:
                 r = {"prev_actions": ob.targets_to_chunk(prev, snap["act_state"], act_mode), "inference_delay": d,
                      "start_index": s}
-            chunk = client.infer(snap["imgs"], snap["state"], prompt, rtc=r)
+            chunk = client.infer(snap["imgs"], snap["state"], prompt, rtc=r, want_images=record)
+            if record:
+                last = getattr(client, "last", {}) or {}
+                mi = last.get("model_images")
+                vision.append((snap_step, mi if mi else getattr(client, "sent_images", {}),
+                               last.get("model_image_mask") or {}, "model" if mi else "sent"))
             if chunk.shape[-1] < D:
                 raise RuntimeError(f"서버 action 차원 {chunk.shape[-1]} < 로봇 action 관절 {D}개. vla.action_joints를 확인하세요.")
             return ob.chunk_to_targets(chunk, snap["act_state"], act_mode, dims=D)
@@ -169,9 +176,22 @@ try:
             if (vid is None or vid.endswith(".gif")) and imageio is not None:   # stills too, as before
                 for i, fr in enumerate(frames[:: max(1, len(frames) // 6)]):
                     imageio.imwrite(out / f"episode_{ep:03d}_{i}.png", fr)
+        vis_vid = None
+        if vision:
+            from irv.video import tile, write_video
+            kind = "model input (after training transforms)" if vision[0][3] == "model" else "images sent to server"
+            tiles = [t for t in (tile(im, mk, f"{kind} | step {st} | inference {i}") for i, (st, im, mk, _) in
+                                 enumerate(vision)) if t is not None]
+            if tiles:
+                if imageio is not None:
+                    imageio.imwrite(out / f"episode_{ep:03d}_vision.png", tiles[0])
+                per_s = len(tiles) / max(steps / max(hz, 1), 1e-3)          # inferences per simulated second
+                vis_vid, how = write_video(out / f"episode_{ep:03d}_vision.mp4", tiles, fps=max(1, round(per_s)))
+                print(f"정책 입력 영상: {vis_vid or '저장 못 함'} ({kind}, {how})", flush=True)
         lat = [x["latency_ms"] for x in runner.log[1:]] or [x["latency_ms"] for x in runner.log]
         status["episodes"].append({
             "episode": ep, "success": succ, "steps": steps, "seconds": round(time.time() - t0, 1), "video": vid,
+            "vision_video": vis_vid,
             "inferences": len(runner.log), "latency_ms": round(float(np.mean(lat)), 1) if lat else None,
             "delays": sorted({x["delay"] for x in runner.log}), "smoothness": jumps(rec["vla_action"], switches),
             "rtc_used": bool(getattr(client, "last", {}).get("rtc", {}).get("used")),
