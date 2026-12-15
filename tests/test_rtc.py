@@ -760,5 +760,42 @@ class JointReport(unittest.TestCase):
         self.assertEqual(len(list(jr.lines(r))), 6)
 
 
+class JointOrderFromCode(unittest.TestCase):
+    """No usable names in meta/info.json: the joint order is read from the fork's own source / dataset files."""
+
+    SRC = """
+TORSO = [f"torso_{i}" for i in range(6)]
+RIGHT_ARM = ["right_arm_%d" % i for i in range(7)]
+LEFT_ARM = ["left_arm_{}".format(i) for i in range(7)]
+RH = [f"rj_dg_{f}_{j}" for f in range(1, 6) for j in range(1, 5)]
+class WujiInputs:
+    JOINTS: list = TORSO + LEFT_ARM + RIGHT_ARM
+    CAMS = ["cam_high", "cam_left_wrist", "cam_right_wrist", "x"]
+"""
+
+    def test_parse_and_pick(self):
+        import tempfile
+        from irv.vla import layout, openpi_load as ol
+        f = Path(tempfile.mkdtemp()) / "wuji_policy.py"
+        f.write_text(self.SRC)
+        found = dict((w.split(" ", 1)[1], n) for w, n in ol.name_lists_in(f))
+        self.assertEqual(found["TORSO"], [f"torso_{i}" for i in range(6)])
+        self.assertEqual(found["RIGHT_ARM"][-1], "right_arm_6")
+        self.assertEqual(found["LEFT_ARM"][0], "left_arm_0")
+        self.assertEqual(found["RH"][:2], ["rj_dg_1_1", "rj_dg_1_2"])     # nested generators, outer first
+        self.assertEqual(len(found["RH"]), 20)
+        self.assertEqual(len(found["JOINTS"]), 20)
+        urdf = [f"torso_{i}" for i in range(6)] + [f"right_arm_{i}" for i in range(7)] + [f"left_arm_{i}" for i in range(7)]
+        lists = [{"source": w, "names": n} for w, n in ol.name_lists_in(f)]
+        desc = {"config": "wuji", "state": {"dataset_key": "observation.state", "names": None, "dim": 20},
+                "action": {"dataset_key": "action", "names": ["motor_%d" % i for i in range(20)], "dim": 20},
+                "name_lists": lists}
+        t = {"vla": {"state_joints": ["x"], "action_joints": []}, "cameras": {}, "sim": {}}
+        t2, rep, ok = layout.apply(t, desc, urdf)
+        self.assertTrue(ok, rep)
+        self.assertEqual(t2["vla"]["state_joints"][6], "left_arm_0")     # TORSO + LEFT_ARM + RIGHT_ARM order
+        self.assertTrue(any("JOINTS" in r for r in rep), rep)
+
+
 if __name__ == "__main__":
     unittest.main()
