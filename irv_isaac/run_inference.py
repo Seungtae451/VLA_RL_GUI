@@ -77,6 +77,11 @@ try:
         status["rtc"]["enabled"] = False
     cams = [c for c in dict.fromkeys(vla.get("image_keys", {}).values())
             if task["cameras"].get(c, {}).get("enabled", True)]
+    if "head" in cams:
+        ji = {**(task["robot"].get("joint_init") or {}), **(info["build"].get("joint_init") or {})}
+        if abs(float(ji.get("head_1", 0.0) or 0.0)) < 1e-3:
+            print("참고: head_1(고개 숙임) 초기값이 0이라 헤드캠이 정면 수평을 봅니다. 데이터 수집 때 머리 각도가 있었다면 "
+                  "GUI의 초기 관절값에 head_0 / head_1을 넣으세요 (👁 정책 입력 영상으로 확인).", flush=True)
     record = bool(vla.get("record_video", True))
     env = make_env(task, info, control="vla_absolute", cameras=cams + (["viewer"] if record else []), num_envs=1)
     if LIVE:                                 # the streamed viewport looks where the video camera looks

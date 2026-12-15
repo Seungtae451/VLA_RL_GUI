@@ -43,6 +43,7 @@ aside{background:var(--panel);border-left:1px solid var(--line);display:flex;fle
 .f{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--mute)}
 canvas{background:#0a0e14;border:1px solid var(--line);border-radius:6px}
 .grp td{color:var(--acc);font-weight:600;background:#111720}
+.camrow input{width:72px;flex:none}
 </style></head><body>
 <div id="app">
 <header><h1><b>VLA</b> RL GUI</h1><span class="tag" id="rt">Isaac: ?</span><span class="tag" id="cl">Claude 0회</span><span id="toast"></span></header>
@@ -203,6 +204,10 @@ function vVla(){const v=S.task.vla, rc=v.rtc||{}, rm=v.remote||{}, info=PICK.cki
  <div class=f>action 관절 순서 (비우면 state와 같음)<input class="w mono" id=vaj value="${esc((v.action_joints||[]).join(', '))}"></div>
  <div class=row><button onclick="checkJoints()">관절 확인</button><small>${jc?`state ${jline('state_joints')}<br>action ${jline('action_joints')}`:''}</small></div>
  <div class=f>이미지 키 → 카메라 (JSON)<input class="w mono" id=vik value='${esc(JSON.stringify(v.image_keys))}'></div>
+ <h3 style="margin-top:12px">카메라 위치</h3>
+ <p class=hint>부모 링크 좌표계 기준 위치(m)와 roll pitch yaw(°). 카메라는 자기 +X 방향을 보고 +Z가 위입니다. 기본값: 헤드캠은 머리(link_head_2) 앞면에서 정면을 보고, 고개 각도는 초기 관절값의 head_1이 정합니다. 손목캠은 손바닥 쪽 손목에서 손가락 방향(손바닥 좌표계 +Z, 손바닥은 +X)을 20° 손바닥 쪽으로 기울여 봅니다. 정책이 실제로 받은 화면은 추론 기록의 👁 영상에서 확인하세요.</p>
+ ${camNames().map(n=>{const c=S.task.cameras[n];return `<div class="row camrow"><label style="width:80px"><b>${esc(n)}</b></label><input class=mono id=cp_${n} value="${esc(c.parent||'')}" style="width:120px" title="부모 링크">
+ <label>xyz</label>${vecInputs('cx_'+n,c.pos)}<label>rpy°</label>${vecInputs('cr_'+n,c.rpy_deg,'1')}<label>초점</label><input type=number id=cf_${n} value="${c.focal_length??18}" style="width:60px"></div>`}).join('')}
  <h3 style="margin-top:12px">실시간 청킹 (RTC)</h3>
  <p class=hint>추론하는 d 스텝 동안 이전 청크를 계속 실행하고, 새 청크는 이전 청크의 남은 부분에 이어지도록 guided inpainting으로 만듭니다. simulated: 시뮬레이터가 서버를 기다린 뒤 d 스텝을 이전 청크로 진행 (d = 측정 지연 × 제어 Hz, 재현 가능). realtime: 추론하는 동안 시뮬레이터가 제어 Hz로 계속 돕니다.</p>
  <div class=grid3><div class=f>RTC<select id=rten><option value=1 ${rc.enabled!==false?'selected':''}>켜기</option><option value=0 ${rc.enabled===false?'selected':''}>끄기 (청크 실행 후 대기)</option></select></div>
@@ -237,7 +242,9 @@ function readVla(){const sel=$('#vck').value, p=$('#vckp').value.trim(), d=$('#r
   checkpoint_roots:$('#rroots').value.split(',').map(s=>s.trim()).filter(Boolean)},
  rtc:{enabled:$('#rten').value=='1',timing:$('#rtim').value,delay_steps:(d==''||d=='auto')?'auto':num(d),min_exec:num($('#rsmin').value)||0,
   num_steps:num($('#rns').value)||10,beta:num($('#rbeta').value)??5,schedule:$('#rsch').value}},
- sim:{control_hz:num($('#vhz').value),episode_s:num($('#vlen').value)}}}
+ sim:{control_hz:num($('#vhz').value),episode_s:num($('#vlen').value)},cameras:readCams()}}
+function camNames(){return Object.keys(S.task.cameras||{}).filter(n=>n!='viewer'&&!n.startsWith('_')&&typeof S.task.cameras[n]=='object')}
+function readCams(){const o={};camNames().forEach(n=>{if(!$('#cp_'+n))return;o[n]={parent:$('#cp_'+n).value.trim(),pos:vec('cx_'+n)||[0,0,0],rpy_deg:vec('cr_'+n)||[0,0,0],focal_length:num($('#cf_'+n).value)||18}});return o}
 async function saveVla(){try{await saveTask(readVla())}catch(e){toast(e.message,'err')}}
 async function runVla(){try{const t=readVla();PICK.live=$('#vlive').checked;await api('/api/task',{task:t});await act(()=>api('/api/vla/run',{checkpoint:t.vla.checkpoint,episodes:t.vla.episodes,live:PICK.live}),PICK.live?'추론 시작: 로그의 스트림 주소로 연결하세요':'추론 테스트 시작')}catch(e){toast(e.message,'err')}}
 async function loadConfigs(){try{await api('/api/task',{task:readVla()});toast('openpi config 목록을 읽는 중 (수십 초)...');PICK.configs=await api('/api/vla/configs',{});toast(`config ${PICK.configs.configs.length}개 (python: ${PICK.configs.python})`,'good');await load()}catch(e){toast(e.message,'err')}}

@@ -696,5 +696,46 @@ class VisionView(unittest.TestCase):
         self.assertNotIn("model_images", rp.infer({"state": np.zeros(2)}))
 
 
+class CameraMounts(unittest.TestCase):
+    """RB-Y1 / DG-5F camera defaults: head looks forward, wrist cams look along the fingers, tilted to the palm."""
+
+    def test_directions(self):
+        import importlib.util
+        import types
+        from unittest import mock
+        from irv.vla import layout
+        spec = importlib.util.spec_from_file_location(
+            "labcompat_c", Path(__file__).resolve().parents[1] / "irv_isaac" / "labcompat.py")
+        lc = importlib.util.module_from_spec(spec)
+        with mock.patch.dict(sys.modules, {"torch": sys.modules.get("torch") or types.ModuleType("torch")}):
+            spec.loader.exec_module(lc)
+
+        def fwd(rpy):                       # +X of the camera, in the parent link frame (the quaternion the env uses)
+            w, x, y, z = lc.quat_from_rpy_wxyz(rpy)
+            R = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)],
+                          [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
+                          [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
+            return R[:, 0]
+        h = fwd(layout.CAM_DEFAULTS["head"]["rpy_deg"])
+        np.testing.assert_allclose(h, [1, 0, 0], atol=1e-6)
+        for n in ("wrist", "wrist_left"):
+            f = fwd(layout.CAM_DEFAULTS[n]["rpy_deg"])
+            self.assertGreater(f[2], 0.9)        # along the fingers (+Z of the palm frame)
+            self.assertGreater(f[0], 0.2)        # towards the palm (+X)
+            self.assertGreater(layout.CAM_DEFAULTS[n]["pos"][0], 0)    # mounted on the palm side
+
+    def test_old_saved_mounts_are_replaced(self):
+        import json
+        import tempfile
+        f = Path(tempfile.mkdtemp()) / "task.json"
+        f.write_text(json.dumps({"cameras": {
+            "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0], "width": 320},
+            "wrist": {"parent": "rl_dg_palm", "pos": [0.01, 0.0, 0.0], "rpy_deg": [0, 0, 0]}}}))
+        t = config.load(path=f)
+        self.assertEqual(t["cameras"]["head"]["pos"], [0.06, 0.0, 0.03])
+        self.assertEqual(t["cameras"]["head"]["width"], 320)              # the person's other settings stay
+        self.assertEqual(t["cameras"]["wrist"]["pos"], [0.01, 0.0, 0.0])  # a mount they changed stays
+
+
 if __name__ == "__main__":
     unittest.main()

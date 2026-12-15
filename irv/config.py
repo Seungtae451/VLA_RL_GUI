@@ -27,12 +27,29 @@ def default():
 OLD_LAUNCH = ("cd {openpi_dir} && uv run --no-sync scripts/serve_policy.py --port {port} policy:checkpoint "
               "--policy.config={train_config} --policy.dir={checkpoint}")
 
+# camera mounts before the RB-Y1 / DG-5F ones (irv/vla/layout.py CAM_DEFAULTS): a saved copy of these is replaced
+OLD_CAMS = {
+    "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0]},
+    "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]},
+    "wrist_left": {"parent": "ll_dg_palm", "pos": [0.0, 0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]},
+}
+
+
+def _migrate_cams(saved):
+    cams = saved.get("cameras") or {}
+    for name, old in OLD_CAMS.items():
+        c = cams.get(name)
+        if isinstance(c, dict) and all(c.get(k) == v for k, v in old.items()):
+            for k in old:
+                c.pop(k)          # the default's new mount fills in (merge)
+
 
 def load(project="default", path=None):
     f = Path(path) if path else project_dir(project) / "task.json"
     saved = json.loads(f.read_text("utf-8")) if f.is_file() else {}
     if (saved.get("vla") or {}).get("launch_cmd") == OLD_LAUNCH:   # the old default: now the built-in RTC server
         saved["vla"]["launch_cmd"] = ""
+    _migrate_cams(saved)
     return merge(default(), saved)
 
 
