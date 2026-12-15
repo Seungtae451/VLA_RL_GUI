@@ -88,7 +88,7 @@ class GUI(unittest.TestCase):
         while time.time() - t0 < t:
             st = self.call("/api/state")[1]
             j = next(x for x in st["jobs"] if x["id"] == jid)
-            if j["status"] != "running":
+            if j["status"] not in ("running", "queued"):
                 return j
             time.sleep(0.3)
         self.fail("job did not finish")
@@ -187,3 +187,37 @@ class GUI(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class JobQueue(unittest.TestCase):
+    """Jobs run one at a time, in order; a queued job can be cancelled."""
+
+    def test_one_at_a_time(self):
+        import threading as th
+        mgr = server.jobs.Manager("queue_test")
+        gates = [th.Event() for _ in range(3)]
+        order = []
+
+        def make(i):
+            j = mgr._new("play", f"job {i}")
+            def fn(job):
+                order.append(("start", i))
+                gates[i].wait(10)
+                order.append(("end", i))
+            return mgr._thread(j, fn)
+        a, b, c = make(0), make(1), make(2)
+        time.sleep(0.3)
+        st = {m["id"]: m for m in mgr.list()}
+        self.assertEqual(st[a.id]["status"], "running")
+        self.assertEqual((st[b.id]["status"], st[b.id]["ahead"]), ("queued", 1))
+        self.assertEqual((st[c.id]["status"], st[c.id]["ahead"]), ("queued", 2))
+        self.assertTrue(mgr.stop(c.id))                  # cancel the last one while it waits
+        gates[0].set()
+        time.sleep(0.5)
+        self.assertEqual(b.meta["status"], "running")
+        gates[1].set()
+        b.thread.join(5)
+        c.thread.join(5)
+        self.assertEqual(order, [("start", 0), ("end", 0), ("start", 1), ("end", 1)])
+        self.assertEqual((a.meta["status"], b.meta["status"], c.meta["status"]), ("done", "done", "stopped"))
+        self.assertEqual(mgr.queue, [])

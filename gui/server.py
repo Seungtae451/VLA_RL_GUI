@@ -272,15 +272,11 @@ class Handler(BaseHTTPRequestHandler):
                 config.save(t, project())
             return inspect_scene(usd, t["scene"]["robot_prim"])
         if path == "/api/scene/build":
-            if mgr.busy({"scene"}):
-                raise ValueError("장면을 이미 만들고 있습니다.")
             return {"job": mgr.scene_build().meta}
         if path == "/api/scene/preview":
             return {"cmd": open_preview()}
         if path == "/api/vla/run":
-            if mgr.busy({"inference", "teacher", "student", "play"}):
-                raise ValueError("다른 Isaac 작업이 실행 중입니다.")
-            if not scene_info():
+            if not scene_info() and not mgr.busy({"scene"}):
                 raise ValueError("먼저 '장면 만들기'를 하세요.")
             t = task()
             ck = b.get("checkpoint", t["vla"].get("checkpoint", ""))
@@ -317,14 +313,10 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/vla/joints":
             return vla_joint_check(task())
         if path == "/api/rl/teacher":
-            if mgr.busy({"inference", "teacher", "student", "play"}):
-                raise ValueError("다른 Isaac 작업이 실행 중입니다.")
-            if not scene_info():
+            if not scene_info() and not mgr.busy({"scene"}):
                 raise ValueError("먼저 '장면 만들기'를 하세요.")
             return {"job": mgr.train("teacher", APP["settings"], demos=b.get("demos", []), init=b.get("init", "")).meta}
         if path == "/api/rl/student":
-            if mgr.busy({"inference", "teacher", "student", "play"}):
-                raise ValueError("다른 Isaac 작업이 실행 중입니다.")
             if not b.get("teacher"):
                 raise ValueError("teacher 체크포인트를 고르세요.")
             return {"job": mgr.train("student", APP["settings"], teacher=b["teacher"]).meta}

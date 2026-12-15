@@ -2,6 +2,9 @@
 
 Each job: data/projects/<p>/jobs/<id>/ (job.json, log.txt) and its own output folder. Jobs are children of the GUI,
 in their own process group, stopped with STOP file (training saves and exits) -> SIGINT -> SIGTERM -> SIGKILL.
+
+One job runs at a time: a job started while another runs or waits is "queued" and starts, in order, when the ones
+before it have finished (one GPU, one Isaac Sim). A queued job can be cancelled with stop.
 """
 import json
 import os
@@ -16,6 +19,8 @@ from . import isaac_runtime, paths
 from .vla import openpi_bridge as ob
 
 LOCK = threading.RLock()
+QUEUE = []                    # ids of jobs waiting or running, in order: one queue for every project (one GPU)
+COND = threading.Condition(LOCK)
 
 
 def usd_python():
@@ -58,6 +63,9 @@ class Job:
     def running(self):
         return self.meta.get("status") == "running"
 
+    def active(self):
+        return self.meta.get("status") in ("running", "queued")
+
 
 class Manager:
     def __init__(self, project="default"):
@@ -65,28 +73,42 @@ class Manager:
         self.root = paths.project_dir(project) / "jobs"
         self.root.mkdir(parents=True, exist_ok=True)
         self.jobs = {}
+        self.queue, self.cond = QUEUE, COND
         for d in sorted(self.root.iterdir()):
             if (d / "job.json").is_file():
                 j = Job(d)
-                if j.running():                  # the GUI was restarted while it ran
+                if j.active():                   # the GUI was restarted while it ran or waited
                     j.meta["status"] = "stopped"
                     j.save()
                 self.jobs[j.id] = j
 
     def list(self):
-        return [j.meta for j in sorted(self.jobs.values(), key=lambda j: j.meta["created"], reverse=True)]
+        with LOCK:
+            ahead = {jid: i for i, jid in enumerate(self.queue)}
+            out = []
+            for j in sorted(self.jobs.values(), key=lambda j: j.meta["created"], reverse=True):
+                m = dict(j.meta)
+                if m.get("status") == "queued":
+                    m["ahead"] = ahead.get(j.id, 0)     # jobs before this one (running + waiting)
+                out.append(m)
+            return out
 
     def get(self, jid):
         return self.jobs.get(jid)
 
     def busy(self, kinds):
-        return [j for j in self.jobs.values() if j.running() and j.meta["kind"] in kinds]
+        return [j for j in self.jobs.values() if j.active() and j.meta["kind"] in kinds]
 
     def _new(self, kind, title, out=None, **meta):
-        jid = time.strftime("%Y%m%d-%H%M%S") + f"-{kind}"
-        d = self.root / jid
-        d.mkdir(parents=True)
-        m = {"id": jid, "kind": kind, "title": title, "status": "running", "created": time.time(), "out": str(out or d), **meta}
+        with LOCK:
+            jid = time.strftime("%Y%m%d-%H%M%S") + f"-{kind}"
+            n = 2
+            while (self.root / jid).exists():    # two jobs in the same second
+                jid = time.strftime("%Y%m%d-%H%M%S") + f"-{kind}-{n}"
+                n += 1
+            d = self.root / jid
+            d.mkdir(parents=True)
+        m = {"id": jid, "kind": kind, "title": title, "status": "queued", "created": time.time(), "out": str(out or d), **meta}
         (d / "job.json").write_text(json.dumps(m, indent=1, ensure_ascii=False), "utf-8")
         j = Job(d)
         self.jobs[jid] = j
@@ -104,7 +126,23 @@ class Manager:
         return rc
 
     def _thread(self, job, fn):
+        with self.cond:
+            self.queue.append(job.id)
+            if len(self.queue) > 1:
+                job.log(f"대기열에 들어갔습니다: 앞에 {len(self.queue) - 1}개 작업이 끝나면 시작합니다.")
+
         def run():
+            with self.cond:                      # wait for our turn (or a cancel)
+                while self.queue and self.queue[0] != job.id and job.meta["status"] == "queued":
+                    self.cond.wait(1.0)
+                if job.meta["status"] != "queued":
+                    if job.id in self.queue:
+                        self.queue.remove(job.id)
+                    self.cond.notify_all()
+                    return
+                job.meta["status"] = "running"
+                job.meta["started"] = time.time()
+                job.save()
             try:
                 fn(job)
                 if job.meta["status"] == "running":
@@ -114,8 +152,13 @@ class Manager:
                 if job.meta["status"] == "running":
                     job.meta["status"] = "failed"
                     job.meta["error"] = f"{type(e).__name__}: {e}"
-            job.meta["finished"] = time.time()
-            job.save()
+            finally:
+                job.meta["finished"] = time.time()
+                job.save()
+                with self.cond:
+                    if job.id in self.queue:
+                        self.queue.remove(job.id)
+                    self.cond.notify_all()
         job.thread = threading.Thread(target=run, daemon=True)
         job.thread.start()
         return job
@@ -228,8 +271,17 @@ class Manager:
 
     def stop(self, jid):
         j = self.jobs.get(jid)
-        if not j or not j.running():
+        if not j or not j.active():
             return False
+        if j.meta["status"] == "queued":           # not started yet: just leave the queue
+            with self.cond:
+                j.meta["status"] = "stopped"
+                j.log("대기 중에 취소했습니다.")
+                j.save()
+                if jid in self.queue:
+                    self.queue.remove(jid)
+                self.cond.notify_all()
+            return True
         out = Path(j.meta.get("out", j.dir))
         if out.is_dir():
             (out / "STOP").touch()            # training loops save a checkpoint and exit on their own

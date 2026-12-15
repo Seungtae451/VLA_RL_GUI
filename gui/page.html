@@ -31,7 +31,7 @@ nav small{color:var(--mute);display:block;font-size:11px}
 table{border-collapse:collapse;width:100%;font-size:12.5px}th,td{border-bottom:1px solid var(--line);padding:4px 6px;text-align:left}
 th{color:var(--mute);font-weight:500}tr.sel td{background:#16233a}
 .tag{font-size:11px;padding:1px 7px;border-radius:99px;border:1px solid var(--line);color:var(--mute);white-space:nowrap}
-.tag.running{border-color:var(--acc);color:#cfe1ff}.tag.done{border-color:#24624c;color:#9fe0c6}
+.tag.running{border-color:var(--acc);color:#cfe1ff}.tag.queued{border-color:#8a6d1f;color:#f0d48a}.tag.done{border-color:#24624c;color:#9fe0c6}
 .tag.failed{border-color:#6b2f2f;color:#f3b0b0}.tag.ok{border-color:#24624c;color:#9fe0c6}.tag.warn{border-color:#6b5222;color:#f1cf8e}
 aside{background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
 .h{padding:12px 14px 6px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute)}
@@ -328,8 +328,8 @@ async function saveClaude(){await saveTask({claude:{enabled:$('#cen').checked,au
 
 // ---------------------------------------------------------------- jobs + log
 function renderJobs(){$('#jobs').innerHTML=S.jobs.map(j=>`<div class="job ${j.id==JOB?'on':''}" onclick="JOB='${j.id}';LOGSIZE=0;$('#log').textContent='';renderJobs();pollLog()">
- <span>${esc(j.title)}<br><small class=mono style="color:var(--mute)">${esc(j.id)}</small></span><span><span class="tag ${esc(j.status)}">${esc(j.status)}</span>
- ${j.status=='running'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'중지 요청')">중지</button>`:''}</span></div>`).join('')||'<p class=hint style="padding:0 8px">없음</p>';
+ <span>${esc(j.title)}<br><small class=mono style="color:var(--mute)">${esc(j.id)}</small></span><span><span class="tag ${esc(j.status)}">${j.status=='queued'?`대기 (앞 ${j.ahead??'?'}개)`:esc(j.status)}</span>
+ ${j.status=='running'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'중지 요청')">중지</button>`:''}${j.status=='queued'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'대기 취소')">취소</button>`:''}</span></div>`).join('')||'<p class=hint style="padding:0 8px">없음</p>';
  $('#rt').textContent='Isaac: '+(S.runtime.mode||'?');$('#cl').textContent='Claude 오늘 '+S.claude.usage.today+'회'}
 async function pollLog(){if(!JOB)return;try{const r=await api(`/api/log?id=${JOB}&since=${LOGSIZE}`);if(r.text){const l=$('#log');const atEnd=l.scrollTop+l.clientHeight>=l.scrollHeight-20;l.textContent+=r.text;if(atEnd)l.scrollTop=l.scrollHeight}LOGSIZE=r.size;$('#logh').textContent='로그 · '+r.job.title}catch(e){}}
 async function load(){S=await api('/api/state');if(!JOB&&S.jobs.length)JOB=S.jobs[0].id;render();renderJobs()}
