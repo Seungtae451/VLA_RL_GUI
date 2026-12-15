@@ -58,13 +58,13 @@ def camera_for(dataset_key):
 
 
 # RB-Y1 + DG-5F mounts (camera frame: +X forward, +Z up, in the parent link's frame; see README "카메라 위치").
-#  head: on the pan-tilt head (link_head_2, whose +X is the robot's front), looking straight ahead; where it looks
-#        down comes from the head joints (head_0 yaw, head_1 pitch) in the initial joint values, as on the robot.
+#  head: on the pan-tilt head (link_head_2, whose +X is the robot's front), pitched 20 deg down (the person's setting,
+#        2026-12-15); the head joints (head_0 yaw, head_1 pitch) in the initial joint values add to it.
 #  wrist: on the palm side of the wrist, looking forward along the fingers. In the DG-5F palm frame the fingers point
 #        +Z and the palm faces +X (fingers flex towards +X, the thumb sits on +X). The wrist is ~7 cm below the palm
 #        origin (rj_dg_palm: base +0.0698 z), the camera ~5 cm out on the palm side, tilted 20 deg towards the palm.
 CAM_DEFAULTS = {
-    "head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 18.0},
+    "head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 20.0, 0.0], "focal_length": 18.0},
     "wrist": {"parent": "rl_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "focal_length": 12.0},
     "wrist_left": {"parent": "ll_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "focal_length": 12.0},
 }

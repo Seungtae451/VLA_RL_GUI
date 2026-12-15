@@ -61,8 +61,8 @@
   },
 
   "cameras": {
-    "_note": "parent link + pos (m) + rpy_deg in that link's frame; a camera looks along its +X with +Z up. head: front of the pan-tilt head, tilted by the head_1 joint. wrist / wrist_left: palm side of the wrist, looking along the fingers (DG-5F palm frame: fingers +Z, palm faces +X).",
-    "head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 0.0, 0.0], "width": 224, "height": 224, "focal_length": 18.0},
+    "_note": "parent link + pos (m) + rpy_deg in that link's frame; a camera looks along its +X with +Z up. head: front of the pan-tilt head, pitched 20 deg down (positive pitch = down), plus the head_1 joint. wrist / wrist_left: palm side of the wrist, looking along the fingers (DG-5F palm frame: fingers +Z, palm faces +X).",
+    "head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 20.0, 0.0], "width": 224, "height": 224, "focal_length": 18.0},
     "viewer": {"eye": null, "target": null, "width": 960, "height": 540, "focal_length": 18.0, "_note": "video / live-view camera, not given to Pi0.5; null = automatic side view of the table and the black box"},
     "wrist": {"parent": "rl_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "width": 224, "height": 224, "focal_length": 12.0, "enabled": false},
     "wrist_left": {"parent": "ll_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "width": 224, "height": 224, "focal_length": 12.0, "enabled": false}

@@ -29,19 +29,22 @@ OLD_LAUNCH = ("cd {openpi_dir} && uv run --no-sync scripts/serve_policy.py --por
 
 # camera mounts before the RB-Y1 / DG-5F ones (irv/vla/layout.py CAM_DEFAULTS): a saved copy of these is replaced
 OLD_CAMS = {
-    "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0]},
-    "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]},
-    "wrist_left": {"parent": "ll_dg_palm", "pos": [0.0, 0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]},
+    "head": [{"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0]},
+             {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 0.0, 0.0]}],   # PR 16, level
+    "wrist": [{"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]}],
+    "wrist_left": [{"parent": "ll_dg_palm", "pos": [0.0, 0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0]}],
 }
 
 
 def _migrate_cams(saved):
     cams = saved.get("cameras") or {}
-    for name, old in OLD_CAMS.items():
+    for name, olds in OLD_CAMS.items():
         c = cams.get(name)
-        if isinstance(c, dict) and all(c.get(k) == v for k, v in old.items()):
-            for k in old:
-                c.pop(k)          # the default's new mount fills in (merge)
+        for old in olds:
+            if isinstance(c, dict) and all(c.get(k) == v for k, v in old.items()):
+                for k in old:
+                    c.pop(k)      # the default's new mount fills in (merge)
+                break
 
 
 def load(project="default", path=None):
