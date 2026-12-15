@@ -140,22 +140,23 @@ async function pasteJoints(){try{let txt=$('#jpaste').value.trim(),o={};const de
 
 // ---------------------------------------------------------------- 3. objects
 function vObjects(){const os=S.task.objects;
- return `<div class=card><h3>물체</h3><p class=hint>/World/Objects/&lt;이름&gt; 에 강체로 넣습니다. 위치를 비우면 작업대 윗면 가운데에 올립니다. role=target 물체가 잡을 대상입니다.</p>
+ return `<div class=card><h3>물체</h3><p class=hint>/World/Objects/&lt;이름&gt; 에 강체로 넣습니다. 위치 xyz를 비우면 작업대 윗면의 '작업대 위 위치'에 올립니다: 로봇(헤드캠)에서 본 앞뒤·좌우 비율, -1~1. 0 0 = 가운데, 앞뒤 -1 = 로봇 쪽 가장자리(헤드캠 화면 아래), 좌우 +1 = 로봇의 왼쪽. -0.5 0.5 = 가운데와 왼쪽 아래 모서리의 중간. role=target 물체가 잡을 대상입니다.</p>
  ${os.map((o,i)=>`<div class=card style="background:var(--panel2)">
  <div class=row><label>이름</label><input id=on${i} value="${esc(o.name)}"><label>모양</label><select id=os${i}>${['box','cylinder','sphere'].map(s=>`<option ${s==o.shape?'selected':''}>${s}</option>`).join('')}</select>
  <label><input type=radio name=tgt value=${i} ${o.role=='target'?'checked':''}> target</label><button class=danger onclick="delObj(${i})">삭제</button></div>
  <div class=row><label>크기 x y z (m)</label>${vecInputs('oz'+i+'_',o.size)}<label>색</label><input type=color id=oc${i} value="${rgbHex(o.color)}"></div>
  <div class=row><label>위치 x y z</label>${vecInputs('op'+i+'_',o.pos)}<label>yaw°</label><input type=number id=oy${i} value="${(o.rpy_deg||[0,0,0])[2]}"></div>
+ <div class=row><label>작업대 위 위치 앞뒤 / 좌우</label><input type=number step=0.1 min=-1 max=1 id=oaf${i} value="${(o.table_anchor||[0,0])[0]}" style="width:70px"><input type=number step=0.1 min=-1 max=1 id=oal${i} value="${(o.table_anchor||[0,0])[1]}" style="width:70px"><span class=hint>위치 xyz가 비었을 때만 씁니다</span></div>
  <div class=row><label>질량 kg</label><input type=number step=0.01 id=om${i} value="${o.mass}"><label>마찰</label><input type=number step=0.05 id=of${i} value="${o.friction??0.8}">
  <label>무작위 xy ±m</label><input type=number step=0.01 id=orx${i} value="${o.randomize_xy||0}"><label>yaw ±°</label><input type=number id=ory${i} value="${o.randomize_yaw_deg||0}"></div></div>`).join('')}
  <div class=row><button onclick="addObj()">+ 상자 추가 (10 cm 주황)</button><button class=primary onclick="saveObjs()">저장</button></div></div>`}
 function rgbHex(c){c=c||[1,.45,0];return '#'+c.map(x=>Math.round(x*255).toString(16).padStart(2,'0')).join('')}
 function hexRgb(h){return [1,3,5].map(i=>+(parseInt(h.substr(i,2),16)/255).toFixed(3))}
 function readObjs(){const tg=document.querySelector('[name=tgt]:checked');return S.task.objects.map((o,i)=>({...o,name:$(`#on${i}`).value.trim(),shape:$(`#os${i}`).value,
- size:vec('oz'+i+'_'),color:hexRgb($(`#oc${i}`).value),pos:vec('op'+i+'_'),rpy_deg:[0,0,num($(`#oy${i}`).value)||0],mass:num($(`#om${i}`).value),
+ size:vec('oz'+i+'_'),color:hexRgb($(`#oc${i}`).value),pos:vec('op'+i+'_'),rpy_deg:[0,0,num($(`#oy${i}`).value)||0],table_anchor:[num($(`#oaf${i}`).value)||0,num($(`#oal${i}`).value)||0],mass:num($(`#om${i}`).value),
  friction:num($(`#of${i}`).value),randomize_xy:num($(`#orx${i}`).value)||0,randomize_yaw_deg:num($(`#ory${i}`).value)||0,role:tg&&+tg.value==i?'target':'obstacle'}))}
 async function saveObjs(){try{await saveTask({objects:readObjs()},'물체를 저장했습니다. 장면 만들기를 다시 누르세요.')}catch(e){toast(e.message,'err')}}
-async function addObj(){try{const os=readObjs();let n=1;while(os.some(o=>o.name=='box_'+n))n++;os.push({name:'box_'+n,shape:'box',size:[.1,.1,.1],color:[1,.45,0],mass:.2,friction:.8,pos:null,rpy_deg:[0,0,0],randomize_xy:0,randomize_yaw_deg:0,role:os.length?'obstacle':'target'});await saveTask({objects:os},null)}catch(e){toast(e.message,'err')}}
+async function addObj(){try{const os=readObjs();let n=1;while(os.some(o=>o.name=='box_'+n))n++;os.push({name:'box_'+n,shape:'box',size:[.1,.1,.1],color:[1,.45,0],mass:.2,friction:.8,pos:null,table_anchor:[0,0],rpy_deg:[0,0,0],randomize_xy:0,randomize_yaw_deg:0,role:os.length?'obstacle':'target'});await saveTask({objects:os},null)}catch(e){toast(e.message,'err')}}
 async function delObj(i){const os=readObjs();os.splice(i,1);await saveTask({objects:os},null)}
 
 // ---------------------------------------------------------------- 4. vla

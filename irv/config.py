@@ -47,12 +47,21 @@ def _migrate_cams(saved):
                 break
 
 
+def _migrate_objects(saved):
+    """Saved orange box with no position from before table_anchor: put it where the default now puts it (halfway from
+    the workbench centre to the near-left corner, the person's choice 2026-12-15)."""
+    for o in saved.get("objects") or []:
+        if isinstance(o, dict) and o.get("name") == "orange_box" and o.get("pos") is None and "table_anchor" not in o:
+            o["table_anchor"] = [-0.5, 0.5]
+
+
 def load(project="default", path=None):
     f = Path(path) if path else project_dir(project) / "task.json"
     saved = json.loads(f.read_text("utf-8")) if f.is_file() else {}
     if (saved.get("vla") or {}).get("launch_cmd") == OLD_LAUNCH:   # the old default: now the built-in RTC server
         saved["vla"]["launch_cmd"] = ""
     _migrate_cams(saved)
+    _migrate_objects(saved)
     return merge(default(), saved)
 
 
@@ -88,6 +97,9 @@ def validate(cfg):
         names.add(o["name"])
         _vec(o.get("size"), 3, f"{o['name']} 크기")
         _vec(o.get("pos"), 3, f"{o['name']} 위치")
+        _vec(o.get("table_anchor"), 2, f"{o['name']} 작업대 위 위치")
+        if o.get("table_anchor") and any(abs(v) > 1 for v in o["table_anchor"]):
+            raise ValueError(f"{o['name']} 작업대 위 위치는 -1 ~ 1 사이입니다")
         _vec(o.get("color"), 3, f"{o['name']} 색")
         if any(s <= 0 for s in o["size"]):
             raise ValueError(f"{o['name']} 크기는 0보다 커야 합니다")
