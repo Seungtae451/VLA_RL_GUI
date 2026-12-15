@@ -716,8 +716,8 @@ class CameraMounts(unittest.TestCase):
                           [2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)],
                           [2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)]])
             return R[:, 0]
-        h = fwd(layout.CAM_DEFAULTS["head"]["rpy_deg"])
-        np.testing.assert_allclose(h, [1, 0, 0], atol=1e-6)
+        h = fwd(layout.CAM_DEFAULTS["head"]["rpy_deg"])          # forward, 20 deg down
+        np.testing.assert_allclose(h, [np.cos(np.radians(20)), 0, -np.sin(np.radians(20))], atol=1e-6)
         for n in ("wrist", "wrist_left"):
             f = fwd(layout.CAM_DEFAULTS[n]["rpy_deg"])
             self.assertGreater(f[2], 0.9)        # along the fingers (+Z of the palm frame)
@@ -734,7 +734,11 @@ class CameraMounts(unittest.TestCase):
         t = config.load(path=f)
         self.assertEqual(t["cameras"]["head"]["pos"], [0.06, 0.0, 0.03])
         self.assertEqual(t["cameras"]["head"]["width"], 320)              # the person's other settings stay
+        self.assertEqual(t["cameras"]["head"]["rpy_deg"], [0.0, 20.0, 0.0])
         self.assertEqual(t["cameras"]["wrist"]["pos"], [0.01, 0.0, 0.0])  # a mount they changed stays
+        f.write_text(json.dumps({"cameras": {"head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03],
+                                                      "rpy_deg": [0.0, 0.0, 0.0]}}}))   # PR 16's level default
+        self.assertEqual(config.load(path=f)["cameras"]["head"]["rpy_deg"], [0.0, 20.0, 0.0])
 
 
 if __name__ == "__main__":

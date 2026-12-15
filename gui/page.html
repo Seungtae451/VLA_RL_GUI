@@ -205,7 +205,7 @@ function vVla(){const v=S.task.vla, rc=v.rtc||{}, rm=v.remote||{}, info=PICK.cki
  <div class=row><button onclick="checkJoints()">관절 확인</button><small>${jc?`state ${jline('state_joints')}<br>action ${jline('action_joints')}`:''}</small></div>
  <div class=f>이미지 키 → 카메라 (JSON)<input class="w mono" id=vik value='${esc(JSON.stringify(v.image_keys))}'></div>
  <h3 style="margin-top:12px">카메라 위치</h3>
- <p class=hint>부모 링크 좌표계 기준 위치(m)와 roll pitch yaw(°). 카메라는 자기 +X 방향을 보고 +Z가 위입니다. 기본값: 헤드캠은 머리(link_head_2) 앞면에서 정면을 보고, 고개 각도는 초기 관절값의 head_1이 정합니다. 손목캠은 손바닥 쪽 손목에서 손가락 방향(손바닥 좌표계 +Z, 손바닥은 +X)을 20° 손바닥 쪽으로 기울여 봅니다. 정책이 실제로 받은 화면은 추론 기록의 👁 영상에서 확인하세요.</p>
+ <p class=hint>부모 링크 좌표계 기준 위치(m)와 roll pitch yaw(°). 카메라는 자기 +X 방향을 보고 +Z가 위입니다. 기본값: 헤드캠은 머리(link_head_2) 앞면에서 20° 아래를 봅니다 (pitch +가 아래, 초기 관절값의 head_1이 더해짐). 손목캠은 손바닥 쪽 손목에서 손가락 방향(손바닥 좌표계 +Z, 손바닥은 +X)을 20° 손바닥 쪽으로 기울여 봅니다. 정책이 실제로 받은 화면은 추론 기록의 👁 영상에서 확인하세요.</p>
  ${camNames().map(n=>{const c=S.task.cameras[n];return `<div class="row camrow"><label style="width:80px"><b>${esc(n)}</b></label><input class=mono id=cp_${n} value="${esc(c.parent||'')}" style="width:120px" title="부모 링크">
  <label>xyz</label>${vecInputs('cx_'+n,c.pos)}<label>rpy°</label>${vecInputs('cr_'+n,c.rpy_deg,'1')}<label>초점</label><input type=number id=cf_${n} value="${c.focal_length??18}" style="width:60px"></div>`}).join('')}
  <h3 style="margin-top:12px">실시간 청킹 (RTC)</h3>
