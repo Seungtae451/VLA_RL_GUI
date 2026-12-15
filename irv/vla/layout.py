@@ -57,10 +57,16 @@ def camera_for(dataset_key):
     return "head"
 
 
+# RB-Y1 + DG-5F mounts (camera frame: +X forward, +Z up, in the parent link's frame; see README "카메라 위치").
+#  head: on the pan-tilt head (link_head_2, whose +X is the robot's front), looking straight ahead; where it looks
+#        down comes from the head joints (head_0 yaw, head_1 pitch) in the initial joint values, as on the robot.
+#  wrist: on the palm side of the wrist, looking forward along the fingers. In the DG-5F palm frame the fingers point
+#        +Z and the palm faces +X (fingers flex towards +X, the thumb sits on +X). The wrist is ~7 cm below the palm
+#        origin (rj_dg_palm: base +0.0698 z), the camera ~5 cm out on the palm side, tilted 20 deg towards the palm.
 CAM_DEFAULTS = {
-    "head": {"parent": "link_head_2", "pos": [0.08, 0.0, 0.05], "rpy_deg": [0.0, 30.0, 0.0], "focal_length": 18.0},
-    "wrist": {"parent": "rl_dg_palm", "pos": [0.0, -0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 12.0},
-    "wrist_left": {"parent": "ll_dg_palm", "pos": [0.0, 0.06, 0.04], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 12.0},
+    "head": {"parent": "link_head_2", "pos": [0.06, 0.0, 0.03], "rpy_deg": [0.0, 0.0, 0.0], "focal_length": 18.0},
+    "wrist": {"parent": "rl_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "focal_length": 12.0},
+    "wrist_left": {"parent": "ll_dg_palm", "pos": [0.05, 0.0, -0.05], "rpy_deg": [0.0, -70.0, 0.0], "focal_length": 12.0},
 }
 
 
@@ -116,7 +122,7 @@ def apply(task, desc, urdf_names):
             t["cameras"][cam] = c
         v["image_keys"] = keys
         for name, c in t["cameras"].items():         # cameras the policy does not read stay off (viewer is separate)
-            if name != "viewer" and name not in used:
+            if isinstance(c, dict) and name != "viewer" and name not in used:
                 c["enabled"] = False
         rep.append("카메라: " + ", ".join(f"{used[c]} → {c} ({t['cameras'][c]['width']}x{t['cameras'][c]['height']})" for c in used))
     if desc.get("fps"):
