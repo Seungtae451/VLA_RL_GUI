@@ -210,6 +210,38 @@ class Layout(unittest.TestCase):
         self.assertEqual(t["vla"]["state_joints"], base["vla"]["state_joints"])
         self.assertTrue(any("이름 목록이 없습니다" in r for r in rep))
 
+    def test_other_naming_schemes(self):
+        """Dataset names in another naming scheme are put on URDF joints by body part and number (any base)."""
+        from irv.vla import layout
+        fingers = ["thumb", "index", "middle", "ring", "pinky"]
+        schemes = [
+            [f"torso_{i}" for i in range(6)] + [f"r_arm_{i}" for i in range(1, 8)] + [f"l_arm_{i}" for i in range(1, 8)]
+            + [f"r_hand_{f}_{j}" for f in fingers for j in range(1, 5)] + [f"l_hand_{f}_{j}" for f in fingers for j in range(1, 5)],
+            [f"waist_{i}" for i in range(6)] + [f"rightArmJoint{i}" for i in range(7)] + [f"leftArmJoint{i}" for i in range(7)]
+            + [f"rightHandJoint{i}" for i in range(20)] + [f"leftHandJoint{i}" for i in range(20)],
+            [f"torso_{i}" for i in range(6)] + [f"right_arm_joint{i}" for i in range(1, 8)] + [f"left_arm_joint{i}" for i in range(1, 8)]
+            + [f"rh_f{f}_j{j}" for f in range(1, 6) for j in range(1, 5)] + [f"lh_f{f}_j{j}" for f in range(1, 6) for j in range(1, 5)],
+            [f"joint_{i}" for i in range(60)],
+        ]
+        for names in schemes:
+            m, rep = layout.structural_match(names, self.names)
+            self.assertEqual(m, self.order60, (names[6], rep))
+            d = dict(self.desc, state=dict(self.desc["state"], names=[f"{n}.pos" for n in names]),
+                     action=dict(self.desc["action"], names=names))
+            t, rep, ok = layout.apply(config.default(), d, self.names)
+            self.assertTrue(ok, rep)
+            self.assertEqual(t["vla"]["state_joints"], self.order60)
+            self.assertTrue(any("→" in r for r in rep))
+        # dataset order is kept: names listed left side first map left side first
+        names = [f"l_arm_{i}" for i in range(7)] + [f"r_arm_{i}" for i in range(7)]
+        m, _ = layout.structural_match(names, self.names)
+        self.assertEqual(m[:2], ["left_arm_0", "left_arm_1"])
+        self.assertEqual(m[7], "right_arm_0")
+        # a group whose size does not fit is reported, not guessed
+        m, rep = layout.structural_match([f"r_arm_{i}" for i in range(6)], self.names)
+        self.assertIsNone(m)
+        self.assertTrue(any("right_arm 6개" in r for r in rep), rep)
+
     def test_nested_keys(self):
         obs = {}
         ob.put(obs, "images::cam_high", 1)
