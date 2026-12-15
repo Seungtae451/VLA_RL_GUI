@@ -47,6 +47,26 @@ def match_names(names, urdf_names):
     return (out if not missing else None), missing
 
 
+def from_sources(lists, dim, urdf_names):
+    """A joint order from the fork's code / dataset files (openpi_load.joint_name_sources): the lists whose names all
+    match URDF joints and whose length is the state / action dimension. Returns (names or None, source, other
+    candidates). Several different matching lists: the first one is used and the report names the others."""
+    hits, near = [], []
+    for c in lists:
+        m, missing = match_names(c["names"], urdf_names)
+        if m is None:
+            continue
+        if dim and len(m) != int(dim):
+            near.append(f"{c['source']} ({len(m)}개)")
+            continue
+        if not any(h[0] == m for h in hits):
+            hits.append((m, c["source"]))
+    if not hits:
+        return None, "", near
+    src = hits[0][1] + (f" (다른 후보 {len(hits) - 1}개: {', '.join(h[1] for h in hits[1:3])})" if len(hits) > 1 else "")
+    return hits[0][0], src, near
+
+
 def camera_for(dataset_key):
     """Simulator camera name for a dataset image key (head / wrist = right palm / wrist_left = left palm)."""
     k = dataset_key.lower()
@@ -87,18 +107,24 @@ def apply(task, desc, urdf_names):
     rep.append(f"학습 config {desc.get('config')} · 데이터셋 {desc.get('dataset') or '못 찾음'} (repo_id {desc.get('repo_id')})")
     for what, d, key in (("state", st, "state_joints"), ("action", ac, "action_joints")):
         names = d.get("names")
+        m, why = None, ""
         if not names:
-            ok = False
-            rep.append(f"{what}: 데이터셋 meta/info.json에 '{d.get('dataset_key')}' 이름 목록이 없습니다 ({d.get('dim')}차원). "
-                       "관절 순서를 직접 넣어 주세요.")
-            continue
-        m, missing = match_names(names, urdf_names)
+            why = f"데이터셋 meta/info.json에 '{d.get('dataset_key')}' 이름 목록이 없습니다"
+        else:
+            m, missing = match_names(names, urdf_names)
+            if m is None:
+                why = f"meta/info.json 이름 중 URDF에 없는 것 {len(missing)}개: {', '.join(missing[:6])}{' ...' if len(missing) > 6 else ''}"
+        src = f"{d.get('dataset_key')} (meta/info.json)"
         if m is None:
-            ok = False
-            rep.append(f"{what}: URDF에 없는 이름 {len(missing)}개: {', '.join(missing[:8])}{' ...' if len(missing) > 8 else ''}")
-            continue
+            m, src, others = from_sources(desc.get("name_lists") or [], d.get("dim"), urdf_names)
+            if m is None:
+                ok = False
+                rep.append(f"{what}: {why}. 학습 코드 / 데이터셋 파일에서도 {d.get('dim')}개짜리 관절 이름 목록을 찾지 못했습니다"
+                           f"{' (후보: ' + '; '.join(others[:4]) + ')' if others else ''}. 관절 순서를 직접 넣어 주세요.")
+                continue
+            rep.append(f"{what}: {why} → 학습 코드의 목록을 씁니다: {src}")
         v[key] = m
-        rep.append(f"{what} {len(m)}차원 ← {d.get('dataset_key')}: {' '.join(m[:6])} ... {m[-1]}")
+        rep.append(f"{what} {len(m)}차원 ← {src}: {' '.join(m[:6])} ... {m[-1]}")
     if v.get("action_joints") == v.get("state_joints"):
         v["action_joints"] = []
     if st.get("policy_key"):

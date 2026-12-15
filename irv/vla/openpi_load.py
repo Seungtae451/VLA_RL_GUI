@@ -352,6 +352,10 @@ def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
            "action_horizon": int(cfg.model.action_horizon), "model_action_dim": int(cfg.model.action_dim),
            "data_inputs": tnames, "data_outputs": onames,
            "delta_actions": "DeltaActions" in tnames, "prompt_from_task": bool(getattr(data_config, "prompt_from_task", False))}
+    try:     # joint order in the fork's own code / dataset files, for when meta/info.json has no usable names
+        out["name_lists"] = joint_name_sources(cfg, data_config, root)
+    except Exception as e:  # noqa: BLE001
+        out["name_lists"], out["name_lists_error"] = [], f"{type(e).__name__}: {e}"
     if checkpoint:
         ckpt = pathlib.Path(checkpoint).expanduser()
         ns = sorted((ckpt / "assets").glob("**/norm_stats.json")) if (ckpt / "assets").is_dir() else []
@@ -359,6 +363,111 @@ def describe(config: str, checkpoint: str = "", dataset: str = "") -> dict:
             d = json.loads(ns[0].read_text())
             d = d.get("norm_stats", d)
             out["norm_dims"] = {k: len(v.get("mean", [])) for k, v in d.items()}
+    return out
+
+
+def _eval_names(node, env):
+    """A list of strings from an AST expression, or None: literals, names of earlier module-level lists, A + B,
+    [*A, *B], and [f"x_{i}" for i in range(n)] / ["x_%d" % i ...] / ["x_{}".format(i) ...]."""
+    import ast
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return [node.value]
+    if isinstance(node, (ast.List, ast.Tuple)):
+        out = []
+        for e in node.elts:
+            v = _eval_names(e.value if isinstance(e, ast.Starred) else e, env)
+            if v is None:
+                return None
+            out += v
+        return out
+    if isinstance(node, ast.Name):
+        return list(env[node.id]) if node.id in env else None
+    if isinstance(node, ast.BinOp) and isinstance(node.op, ast.Add):
+        a, b = _eval_names(node.left, env), _eval_names(node.right, env)
+        return a + b if a is not None and b is not None else None
+    if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in ("list", "tuple") and node.args:
+        return _eval_names(node.args[0], env)
+    if isinstance(node, ast.ListComp) and node.generators:
+        import itertools
+        names, ranges = [], []
+        for g in node.generators:          # nested `for` clauses over range(...), outer first
+            it = g.iter
+            if not (isinstance(g.target, ast.Name) and isinstance(it, ast.Call) and isinstance(it.func, ast.Name)
+                    and it.func.id == "range" and not g.ifs):
+                return None
+            try:
+                ranges.append(range(*[ast.literal_eval(a) for a in it.args]))
+            except Exception:  # noqa: BLE001
+                return None
+            names.append(g.target.id)
+        code = compile(ast.Expression(node.elt), "<names>", "eval")
+        try:
+            vals = [eval(code, {"__builtins__": {"str": str}}, dict(zip(names, combo)))  # noqa: S307
+                    for combo in itertools.product(*ranges)]
+        except Exception:  # noqa: BLE001
+            return None
+        return vals if all(isinstance(v, str) for v in vals) else None
+    return None
+
+
+def name_lists_in(path):
+    """[(where, [names])]: module-level (and class / function level) lists of >= 4 strings in a Python file."""
+    import ast
+    try:
+        tree = ast.parse(pathlib.Path(path).read_text("utf-8"))
+    except Exception:  # noqa: BLE001
+        return []
+    env, out = {}, []
+    for node in ast.walk(tree):
+        targets, value = [], None
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif isinstance(node, ast.AnnAssign) and node.value is not None:
+            targets, value = [node.target], node.value
+        else:
+            continue
+        v = _eval_names(value, env)
+        if not v or len(v) < 4:
+            continue
+        for tg in targets:
+            name = tg.id if isinstance(tg, ast.Name) else ast.unparse(tg)
+            env[name] = v
+            out.append((f"{pathlib.Path(path).name}:{node.lineno} {name}", v))
+    return out
+
+
+def joint_name_sources(cfg, data_config, root):
+    """Where a fork may keep its joint order: the source files of the config and its transforms (policy Inputs /
+    Outputs, data config factory) and the dataset's meta/*.json. Returns [{"source", "names"}]."""
+    import inspect
+    files = []
+    objs = [cfg, cfg.data, *data_config.repack_transforms.inputs, *data_config.data_transforms.inputs,
+            *data_config.data_transforms.outputs, *data_config.model_transforms.inputs]
+    for o in objs:
+        for c in (type(o), o):
+            try:
+                f = inspect.getsourcefile(c)
+            except TypeError:
+                f = None
+            if f and f not in files and "site-packages" not in f:
+                files.append(f)
+    out = []
+    for f in files:
+        for where, names in name_lists_in(f):
+            out.append({"source": where, "names": names})
+    if root:
+        for f in sorted((root / "meta").glob("*.json")):
+            try:
+                d = json.loads(f.read_text())
+            except Exception:  # noqa: BLE001
+                continue
+            stack = [(f.name, d)]
+            while stack:
+                where, x = stack.pop()
+                if isinstance(x, dict):
+                    stack += [(f"{where}.{k}", v) for k, v in x.items()]
+                elif isinstance(x, list) and len(x) >= 4 and all(isinstance(e, str) for e in x):
+                    out.append({"source": where, "names": x})
     return out
 
 
