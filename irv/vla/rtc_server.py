@@ -159,6 +159,22 @@ def action_steps(chain, obs, actions):
     return np.asarray(y, np.float32)
 
 
+def model_images(inputs):
+    """{model image key: uint8 HxWx3} and {key: bool} from transformed (unbatched) inputs; float images in [-1, 1]
+    (some transforms normalise early) are mapped back to 0..255."""
+    imgs, masks = {}, {}
+    for k, v in (inputs.get("image") or {}).items():
+        a = np.asarray(v)
+        if a.dtype != np.uint8:
+            a = np.clip((a.astype(np.float32) + 1.0) * 127.5, 0, 255).astype(np.uint8)
+        if a.ndim == 3 and a.shape[0] in (1, 3) and a.shape[-1] not in (1, 3):   # CHW
+            a = np.transpose(a, (1, 2, 0))
+        imgs[k] = a
+        m = (inputs.get("image_mask") or {}).get(k, True)
+        masks[k] = bool(np.asarray(m).all())
+    return imgs, masks
+
+
 class RTCPolicy:
     """Wraps openpi's Policy: plain requests go to it unchanged, requests with "rtc" use guided sampling."""
 
@@ -194,6 +210,7 @@ class RTCPolicy:
         import jax
         from openpi.models import model as _model
 
+        self._last_inputs = inputs
         batch = self._batch(inputs)
         observation = _model.Observation.from_dict(batch)
         t0 = time.monotonic()
@@ -222,6 +239,16 @@ class RTCPolicy:
         return out
 
     def infer(self, obs):
+        """openpi request; "return_model_images": True adds the images exactly as the model got them (after the
+        training input transforms: camera mapping, resize / padding, masks) for the GUI's vision view."""
+        want = bool(obs.pop("return_model_images", False))
+        self._last_inputs = None
+        out = self._infer(obs)
+        if want and self._last_inputs is not None:
+            out["model_images"], out["model_image_mask"] = model_images(self._last_inputs)
+        return out
+
+    def _infer(self, obs):
         import jax
 
         rtc = obs.pop("rtc", None)

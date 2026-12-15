@@ -662,5 +662,39 @@ class DeltaPrefix(unittest.TestCase):
         np.testing.assert_allclose(seen["y"][:, :6], want, rtol=1e-5)
 
 
+class VisionView(unittest.TestCase):
+    """What the policy saw: the server returns the transformed images; the client tiles them into a video."""
+
+    def test_model_images_and_tile(self):
+        from irv import video
+        from irv.vla import rtc_server as rs
+        inputs = {"image": {"base_0_rgb": np.full((224, 224, 3), 200, np.uint8),
+                            "left_wrist_0_rgb": np.zeros((224, 224, 3), np.float32) - 1.0,
+                            "right_wrist_0_rgb": np.ones((3, 224, 224), np.float32)},
+                  "image_mask": {"base_0_rgb": np.True_, "left_wrist_0_rgb": np.True_, "right_wrist_0_rgb": np.False_}}
+        imgs, masks = rs.model_images(inputs)
+        self.assertEqual(imgs["left_wrist_0_rgb"].dtype, np.uint8)
+        self.assertEqual(int(imgs["left_wrist_0_rgb"].max()), 0)
+        self.assertEqual(imgs["right_wrist_0_rgb"].shape, (224, 224, 3))
+        self.assertFalse(masks["right_wrist_0_rgb"])
+        fr = video.tile(imgs, masks, "model input | step 0")
+        self.assertEqual(fr.dtype, np.uint8)
+        self.assertGreaterEqual(fr.shape[1], 3 * 224)
+
+    def test_server_returns_images_on_request(self):
+        from irv.vla import rtc_server as rs
+        rp = object.__new__(rs.RTCPolicy)
+        rp.p = type("P", (), {"_input_transform": staticmethod(
+            lambda d: {"image": {"cam": np.full((8, 8, 3), 7, np.uint8)}, "image_mask": {"cam": True}})})()
+
+        def run(inputs, y=None, w=None):
+            rp._last_inputs = inputs
+            return {"actions": np.zeros((4, 2))}
+        rp._run = run
+        out = rp.infer({"state": np.zeros(2), "return_model_images": True})
+        self.assertEqual(int(out["model_images"]["cam"][0, 0, 0]), 7)
+        self.assertNotIn("model_images", rp.infer({"state": np.zeros(2)}))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -219,13 +219,13 @@ function vVla(){const v=S.task.vla, rc=v.rtc||{}, rm=v.remote||{}, info=PICK.cki
  <p class=hint>끄면 화면 없이 돌고, 에피소드마다 옆에서 본 영상 + 로봇 카메라 영상(mp4)을 남깁니다. 켜면 Real_to_sim의 원격 보기와 같은 방식(TCP 49100, UDP 47998)으로 내 PC에서 실제 속도로 볼 수 있습니다.</p>
  <div class=f>서버 실행 명령 템플릿 (비우면 RTC 서버)<input class="w mono" id=vcmd value="${esc(v.launch_cmd)}"></div>
  <div class=row><button onclick="saveVla()">설정 저장</button><button class=primary onclick="runVla()">추론 테스트 시작</button></div></div>
- <div class=card><h3>추론 기록</h3>${S.vla_runs.length?`<table><tr><th>실행</th><th>상태</th><th>성공률</th><th>RTC</th><th>지연</th><th>청크 경계 튐</th><th>영상</th></tr>${S.vla_runs.map(r=>{const i=r.info||{}, eps=i.episodes||[], last=eps[eps.length-1]||{};
+ <div class=card><h3>추론 기록</h3>${S.vla_runs.length?`<table><tr><th>실행</th><th>상태</th><th>성공률</th><th>RTC</th><th>지연</th><th>청크 경계 튐</th><th>영상 (👁 = 정책 입력)</th></tr>${S.vla_runs.map(r=>{const i=r.info||{}, eps=i.episodes||[], last=eps[eps.length-1]||{};
   const ratio=eps.map(e=>e.smoothness&&e.smoothness.ratio).filter(x=>x!=null);
   return `<tr><td class=mono>${esc(r.name)}${i.live?' 📡':''}</td><td><span class="tag ${esc(i.state)}">${esc(i.state||'-')}</span>${i.error?`<br><small style="color:var(--bad)">${esc(i.error)}</small>`:''}</td>
   <td>${i.success_rate!=null?Math.round(i.success_rate*100)+'%':'-'} <small>(${eps.length})</small></td>
   <td>${i.rtc?(i.rtc.enabled?esc(i.rtc.timing):'끔'):'-'}</td><td>${last.latency_ms!=null?esc(last.latency_ms)+' ms, d='+esc((last.delays||[]).join('/')):'-'}</td>
   <td title="청크가 바뀌는 순간의 액션 변화 / 평소 액션 변화. 1에 가까울수록 매끄러움">${ratio.length?'x'+(ratio.reduce((a,b)=>a+b,0)/ratio.length).toFixed(2):'-'}</td>
-  <td>${eps.filter(e=>e.video).map(e=>`<a href="/file?path=${encodeURIComponent(r.dir+'/'+e.video)}" target=_blank>${e.episode}${e.success?'✓':''}</a>`).join(' ')}</td></tr>`}).join('')}</table>`:'<p class=hint>아직 없음</p>'}</div>`}
+  <td>${eps.filter(e=>e.video||e.vision_video).map(e=>`${e.video?`<a href="/file?path=${encodeURIComponent(r.dir+'/'+e.video)}" target=_blank>${e.episode}${e.success?'✓':''}</a>`:e.episode}${e.vision_video?` <a href="/file?path=${encodeURIComponent(r.dir+'/'+e.vision_video)}" target=_blank title="정책에 실제로 들어간 카메라 이미지">👁</a>`:''}`).join(' · ')}</td></tr>`}).join('')}</table>`:'<p class=hint>아직 없음</p>'}</div>`}
 function readVla(){const sel=$('#vck').value, p=$('#vckp').value.trim(), d=$('#rdel').value.trim();return {vla:{checkpoint:p||sel,mode:$('#vmode').value,server:$('#vsrv').value.trim(),train_config:$('#vtc').value.trim(),
  openpi_dir:$('#vod').value.trim(),openpi_python:$('#vopy').value.trim(),tokenizer:$('#vtok').value.trim(),action:$('#vact').value,action_steps:num($('#vsteps').value),episodes:num($('#veps').value),prompt:$('#vpr').value,
  state_joints:$('#vsj').value.split(',').map(s=>s.trim()).filter(Boolean),action_joints:$('#vaj').value.split(',').map(s=>s.trim()).filter(Boolean),

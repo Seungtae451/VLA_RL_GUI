@@ -325,7 +325,7 @@ class Pi05Client:
     def prompt(self, task_text):
         return self.vla.get("prompt") or self.meta.get("prompt") or task_text
 
-    def infer(self, images, state, prompt, rtc=None):
+    def infer(self, images, state, prompt, rtc=None, want_images=False):
         """images: {camera name: uint8 HxWx3}; state: float32 vector in vla.state_joints order.
         rtc: None, or {"prev_actions": [L, D], "inference_delay": d, "start_index": s} (irv/vla/rtc_server.py).
         Returns the action chunk [H, D_out]; the whole reply (timing, rtc info) stays in self.last."""
@@ -336,11 +336,14 @@ class Pi05Client:
         for key, cam in cams.items():
             if cam in images:
                 put(obs, key, np.asarray(images[cam], np.uint8))
+        if want_images and self.meta.get("rtc"):        # this repository's server: the model's own view comes back
+            obs["return_model_images"] = True
         if rtc is not None:
             obs["rtc"] = {"prev_actions": np.asarray(rtc["prev_actions"], np.float32),
                           "inference_delay": int(rtc["inference_delay"]), "start_index": int(rtc["start_index"])}
         out = self.client.infer(obs)
         self.last = out
+        self.sent_images = {key: np.asarray(images[cam], np.uint8) for key, cam in cams.items() if cam in images}
         return np.asarray(out["actions"], np.float32)
 
 
