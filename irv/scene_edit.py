@@ -356,13 +356,34 @@ def add_object(stage, o, pos):
     return str(root)
 
 
-def default_object_pos(o, roles, info):
-    """No position given: centre of the workbench top, resting on it."""
+def table_spot(bbox, anchor, yaw_deg=0.0, half=0.0, margin=0.01):
+    """A point on the workbench top, seen from the robot (head camera): anchor = [front/back, left/right], each in
+    -1..1. [0, 0] = centre; front -1 = the edge nearest the robot (bottom of the head-camera image), +1 = far edge;
+    left +1 = the robot's left edge. [-0.5, 0.5] = halfway from the centre to the near-left corner. The robot's
+    facing is snapped to the nearest bbox axis; the object (half-size `half`) stays `margin` inside the edges."""
+    (x0, y0, _), (x1, y1, _) = bbox
+    cx, cy, hx, hy = (x0 + x1) / 2, (y0 + y1) / 2, (x1 - x0) / 2, (y1 - y0) / 2
+    c, s = math.cos(math.radians(yaw_deg)), math.sin(math.radians(yaw_deg))
+    fwd = (math.copysign(1, c), 0.0) if abs(c) >= abs(s) else (0.0, math.copysign(1, s))
+    left = (-fwd[1], fwd[0])
+    a_f, a_l = (float(v) for v in (list(anchor or [0, 0]) + [0, 0])[:2])
+    x = cx + (a_f * fwd[0] + a_l * left[0]) * hx
+    y = cy + (a_f * fwd[1] + a_l * left[1]) * hy
+    lim_x, lim_y = max(0.0, hx - half - margin), max(0.0, hy - half - margin)
+    return [min(max(x, cx - lim_x), cx + lim_x), min(max(y, cy - lim_y), cy + lim_y)]
+
+
+def default_object_pos(o, roles, info, robot_yaw_deg=None):
+    """No position given: on the workbench top, at the object's table_anchor (default the centre), resting on it."""
     wb = next((p for p in info["prims"] if p["path"] == roles.get("workbench")), None)
     if not wb:
         raise ValueError(f"{o['name']}: 위치가 없고 작업대도 정해지지 않았습니다. 위치를 직접 넣어 주세요.")
-    (x0, y0, _), (x1, y1, z1) = wb["bbox"]
-    return [(x0 + x1) / 2, (y0 + y1) / 2, z1 + o["size"][2] / 2 + 0.002]
+    if robot_yaw_deg is None:
+        robot_yaw_deg = ((info.get("robot") or {}).get("rpy_deg") or [0, 0, 0])[2]
+    z1 = wb["bbox"][1][2]
+    half = max(o["size"][0], o["size"][1]) / 2
+    x, y = table_spot(wb["bbox"], o.get("table_anchor"), robot_yaw_deg, half)
+    return [x, y, z1 + o["size"][2] / 2 + 0.002]
 
 
 def build(cfg, usd, out_dir, info, roles, joint_init):
@@ -392,7 +413,7 @@ def build(cfg, usd, out_dir, info, roles, joint_init):
     report["joint_missing"] = missing
     report["objects"] = {}
     for o in cfg.get("objects", []):
-        pos = o.get("pos") or default_object_pos(o, roles, info)
+        pos = o.get("pos") or default_object_pos(o, roles, info, report["robot"]["rpy_deg"][2])
         report["objects"][o["name"]] = {"path": add_object(stage, o, pos), "pos": pos}
     stage.GetRootLayer().Save()
     lay2 = Sdf.Layer.CreateNew(str(lab))

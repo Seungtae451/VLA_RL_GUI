@@ -101,3 +101,33 @@ class SceneEdit(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TableSpot(unittest.TestCase):
+    """Object spot on the workbench top, seen from the robot: [front/back, left/right] in -1..1."""
+
+    BB = [[1.0, -0.5, 0.0], [2.0, 0.5, 0.75]]          # 1 m x 1 m table in front of a robot facing +X
+
+    def test_robot_facing_x(self):
+        self.assertEqual(scene_edit.table_spot(self.BB, [0, 0]), [1.5, 0.0])
+        # halfway from the centre to the near-left corner (near = small x, robot's left = +y)
+        x, y = scene_edit.table_spot(self.BB, [-0.5, 0.5], 0.0)
+        self.assertAlmostEqual(x, 1.25)
+        self.assertAlmostEqual(y, 0.25)
+
+    def test_robot_facing_y_and_object_stays_on_table(self):
+        x, y = scene_edit.table_spot(self.BB, [-0.5, 0.5], 90.0)   # facing +Y: near = -y, left = -x
+        self.assertAlmostEqual(x, 1.25)
+        self.assertAlmostEqual(y, -0.25)
+        x, y = scene_edit.table_spot(self.BB, [-1, 1], 0.0, half=0.05)
+        self.assertAlmostEqual(x, 1.06)
+        self.assertAlmostEqual(y, 0.44)
+
+    def test_saved_orange_box_gets_new_default(self):
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "task.json"
+            f.write_text(json.dumps({"objects": [{"name": "orange_box", "shape": "box", "size": [0.1, 0.1, 0.1],
+                                                  "color": [1, 0.45, 0], "pos": None, "role": "target"}]}))
+            cfg = config.load(path=f)
+            self.assertEqual(cfg["objects"][0]["table_anchor"], [-0.5, 0.5])
+            self.assertTrue(config.validate(cfg))
