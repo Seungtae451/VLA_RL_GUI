@@ -44,13 +44,27 @@ aside{background:var(--panel);border-left:1px solid var(--line);display:flex;fle
 canvas{background:#0a0e14;border:1px solid var(--line);border-radius:6px}
 .grp td{color:var(--acc);font-weight:600;background:#111720}
 .camrow input{width:72px;flex:none}
+.pill{display:inline-flex;align-items:center;gap:6px;padding:3px 10px;border:1px solid var(--line);border-radius:99px;color:var(--mute);font-size:12px;white-space:nowrap}
+.pill i{width:7px;height:7px;border-radius:50%;background:var(--mute)}.pill.ok i{background:var(--ok)}.pill.warn i{background:var(--warn)}.pill.bad i{background:var(--bad)}
+.dot{width:8px;height:8px;border-radius:50%;background:#394456;flex:none}.dot.draft{background:var(--warn)}.dot.done{background:var(--ok)}.dot.run{background:var(--acc);box-shadow:0 0 0 3px #5b9dff33}
+nav button{display:grid;grid-template-columns:10px 1fr;gap:8px;align-items:center}nav .t{display:block}
+nav .hd{padding:6px 6px 2px;font-size:11px;letter-spacing:.9px;text-transform:uppercase;color:var(--mute)}
+.next{display:flex;gap:12px;align-items:center;background:#16233a;border:1px solid #2c4a7a;border-radius:var(--r);padding:10px 14px}
+.next b{color:#cfe1ff}.next .grow{flex:1;font-size:13px}.next small{display:block;color:var(--mute)}
+.next.done{background:#14261f;border-color:#235a45}.next.done b{color:#bff0dc}
+.flow{display:flex;gap:6px;align-items:center;flex-wrap:wrap;font-size:12px;color:var(--mute);margin:2px 0 0}
+.flow span{padding:2px 8px;border:1px solid var(--line);border-radius:99px}.flow span.done{border-color:#235a45;color:#bff0dc}.flow span.now{border-color:var(--acc);color:#cfe1ff}
+.empty{padding:14px 10px;color:var(--mute);font-size:12px;line-height:1.6}
 </style></head><body>
 <div id="app">
-<header><h1><b>VLA</b> RL GUI</h1><span class="tag" id="rt">Isaac: ?</span><span class="tag" id="cl">Claude 0회</span><span id="toast"></span></header>
+<header><h1>VLA <b>RL GUI</b></h1>
+ <span class="pill ok" title="이 GUI는 127.0.0.1 에서만 열립니다. 원격 서버면 ssh -L 7893:127.0.0.1:7893 으로 여세요."><i></i>이 PC에서만 · 127.0.0.1</span>
+ <span class="pill" id="r2s"><i></i>Real_to_sim</span><span class="pill" id="rt"><i></i>Isaac</span><span class="pill" id="cl"><i></i>Claude</span>
+ <span id="toast"></span></header>
 <main>
 <nav id="nav"></nav>
 <div id="center"></div>
-<aside><div class="h">작업</div><div id="jobs"></div><div class="h" id="logh">로그</div><pre id="log"></pre></aside>
+<aside><div class="h" title="작업은 넣은 순서대로 하나씩 실행됩니다 (GPU 하나)">작업 · 하나씩 차례로</div><div id="jobs"></div><div class="h" id="logh">로그</div><pre id="log"></pre></aside>
 </main></div>
 <script>
 const $=s=>document.querySelector(s), esc=s=>String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -67,9 +81,40 @@ function num(v){if(v===''||v===null||v===undefined)return null;const x=Number(v)
 function vec(id,n=3){const a=[];for(let i=0;i<n;i++){const v=$(`#${id}${i}`).value;if(v===''){return null}a.push(num(v))}return a}
 function vecInputs(id,vals,step='0.01'){return [0,1,2].map(i=>`<input type=number step=${step} id=${id}${i} value="${vals&&vals[i]!=null?(+vals[i]).toFixed(4).replace(/\.?0+$/,''):''}">`).join('')}
 
-function renderNav(){$('#nav').innerHTML=TABS.map(([k,a,b])=>`<button class="${k==TAB?'on':''}" onclick="TAB='${k}';render()">${a}<small>${b}</small></button>`).join('')}
+// where the person is: each step's state (none / draft = started / done) and one line about it
+function stepState(){const t=S.task, si=S.scene_info, ins=S.inspect, ji=Object.keys(t.robot.joint_init||{}).length;
+ const runs=S.vla_runs.filter(r=>r.episodes), best=Math.max(-1,...runs.map(r=>r.info.success_rate??-1));
+ const teach=S.rl_runs.filter(r=>/teacher/.test(r.name)), stud=S.rl_runs.filter(r=>/student/.test(r.name));
+ const busy=k=>S.jobs.some(j=>['running','queued'].includes(j.status)&&k.includes(j.kind));
+ const tgt=(t.objects||[]).find(o=>o.role=='target')||(t.objects||[])[0];
+ return {
+  scene:{st:busy(['scene'])?'run':si?'done':ins?'draft':'none',note:si?'장면 만듦':ins?'불러옴 · 장면 만들기 전':'usdz 고르기'},
+  robot:{st:(t.robot.pose.xyz||ji)?'done':'none',note:(t.robot.pose.xyz?'위치 지정 · ':'')+(ji?`관절 ${ji}개 지정`:'usdz 기본값')},
+  objects:{st:tgt?'done':'none',note:tgt?`${tgt.name}${(t.objects.length>1)?` 외 ${t.objects.length-1}개`:''}`:'물체 없음'},
+  vla:{st:busy(['inference'])?'run':runs.length?'done':t.vla.checkpoint?'draft':'none',
+   note:runs.length?`기록 ${runs.length}개 · 최고 성공 ${best<0?'-':Math.round(best*100)+'%'}`:t.vla.checkpoint?'체크포인트 고름 · 테스트 전':'체크포인트 고르기'},
+  rl:{st:busy(['teacher','student'])?'run':stud.length?'done':teach.length?'draft':'none',
+   note:stud.length?`student ${stud.length}회 학습`:teach.length?`teacher ${teach.length}회 · student 전`:'보상 · teacher/student'},
+  settings:{st:S.runtime.mode&&S.runtime.mode!='none'?'done':'draft',note:'Isaac '+(S.runtime.mode||'?')+' · Claude'}}}
+// the next thing to do, in the order of the work
+function nextStep(){const st=stepState(), t=S.task;
+ if(!S.real_to_sim)return {tab:'settings',title:'Real_to_sim 폴더를 찾지 못했습니다',why:'이 저장소를 Real_to_sim 옆에 두거나 REAL_TO_SIM_DIR 로 알려 주세요.'};
+ if(!S.inspect)return {tab:'scene',title:'1. Real_to_sim 장면(usdz)을 불러오세요',why:'목록에서 고르고 불러오기를 누르면 로봇·작업대·검은 상자를 찾아 줍니다.'};
+ if(st.scene.st!='done')return {tab:'scene',title:st.scene.st=='run'?'장면을 만드는 중입니다':'1. 장면 만들기를 누르세요',why:'로봇 위치·초기 관절값·물체를 얹은 장면을 만듭니다. 원본 usdz는 그대로 둡니다.'};
+ if(!t.vla.checkpoint)return {tab:'vla',title:'4. Pi0.5 체크포인트를 고르세요',why:'2·3단계(로봇, 물체)는 기본값으로도 됩니다. 바꿨다면 장면 만들기를 다시 누르세요.'};
+ if(st.vla.st!='done')return {tab:'vla',title:st.vla.st=='run'?'Pi0.5 추론 테스트가 도는 중입니다':'4. 추론 테스트를 시작하세요',why:'관절 순서·카메라·fps는 학습 설정에서 자동으로 읽습니다. 결과 영상과 관절 표가 기록에 남습니다.'};
+ if(st.rl.st=='none')return {tab:'rl',title:'5. teacher 학습을 시작하세요',why:'Pi0.5 기록을 따라 배운 뒤 보상으로 더 나아집니다.'};
+ if(st.rl.st!='done')return {tab:'rl',title:st.rl.st=='run'?'학습이 도는 중입니다':'5. student 학습을 시작하세요',why:'teacher가 실제 로봇이 아는 정보만 보는 student를 가르칩니다.'};
+ return {tab:'rl',title:'모든 단계를 한 번씩 마쳤습니다',why:'보상이나 설정을 바꿔 다시 돌리거나, ▶ 로 학습한 정책을 보세요.',done:true}}
+function vNext(){const n=nextStep(), st=stepState();
+ const flow=[['scene','장면'],['vla','Pi0.5 추론'],['rl','teacher → student']].map(([k,a])=>`<span class="${st[k].st=='done'?'done':n.tab==k?'now':''}">${st[k].st=='done'?'✓ ':''}${a}</span>`).join('<span style="border:0;padding:0">→</span>');
+ return `<div class="next ${n.done?'done':''}"><div class=grow><b>${n.done?'✓ ':'다음 할 일 · '}${esc(n.title)}</b><small>${esc(n.why)}</small><div class=flow>${flow}</div></div>
+ ${n.tab!=TAB&&!n.done?`<button class=primary onclick="TAB='${n.tab}';render()">이동</button>`:''}</div>`}
+function renderNav(){const st=stepState();
+ $('#nav').innerHTML='<div class=hd>단계</div>'+TABS.map(([k,a,b])=>`<button class="${k==TAB?'on':''}" onclick="TAB='${k}';render()" title="${esc(b)}"><span class="dot ${st[k].st}"></span><span><span class=t>${a}</span><small>${esc(st[k].note)}</small></span></button>`).join('')
+ +'<div class=empty><span class="dot done" style="display:inline-block"></span> 됨 · <span class="dot draft" style="display:inline-block"></span> 하는 중 · <span class="dot run" style="display:inline-block"></span> 실행 중</div>'}
 
-function render(){renderNav();const c=$('#center');c.innerHTML=({scene:vScene,robot:vRobot,objects:vObjects,vla:vVla,rl:vRl,settings:vSettings})[TAB]();drawCharts()}
+function render(){renderNav();const c=$('#center');c.innerHTML=vNext()+({scene:vScene,robot:vRobot,objects:vObjects,vla:vVla,rl:vRl,settings:vSettings})[TAB]();drawCharts()}
 
 // ---------------------------------------------------------------- 1. scene
 function vScene(){const t=S.task, ins=S.inspect, si=S.scene_info;
@@ -225,12 +270,13 @@ function vVla(){const v=S.task.vla, rc=v.rtc||{}, rm=v.remote||{}, info=PICK.cki
  <p class=hint>끄면 화면 없이 돌고, 에피소드마다 옆에서 본 영상 + 로봇 카메라 영상(mp4)을 남깁니다. 켜면 Real_to_sim의 원격 보기와 같은 방식(TCP 49100, UDP 47998)으로 내 PC에서 실제 속도로 볼 수 있습니다.</p>
  <div class=f>서버 실행 명령 템플릿 (비우면 RTC 서버)<input class="w mono" id=vcmd value="${esc(v.launch_cmd)}"></div>
  <div class=row><button onclick="saveVla()">설정 저장</button><button class=primary onclick="runVla()">추론 테스트 시작</button></div></div>
- <div class=card><h3>추론 기록</h3>${S.vla_runs.length?`<table><tr><th>실행</th><th>상태</th><th>성공률</th><th>RTC</th><th>지연</th><th>청크 경계 튐</th><th>영상 (👁 = 정책 입력)</th></tr>${S.vla_runs.map(r=>{const i=r.info||{}, eps=i.episodes||[], last=eps[eps.length-1]||{};
+ <div class=card><h3>추론 기록</h3>${S.vla_runs.length?`<table><tr><th>실행</th><th>상태</th><th>성공률</th><th>RTC</th><th>지연</th><th>청크 경계 튐</th><th>관절 (마지막 에피소드)</th><th>영상 (👁 = 정책 입력)</th></tr>${S.vla_runs.map(r=>{const i=r.info||{}, eps=i.episodes||[], last=eps[eps.length-1]||{};
   const ratio=eps.map(e=>e.smoothness&&e.smoothness.ratio).filter(x=>x!=null);
   return `<tr><td class=mono>${esc(r.name)}${i.live?' 📡':''}</td><td><span class="tag ${esc(i.state)}">${esc(i.state||'-')}</span>${i.error?`<br><small style="color:var(--bad)">${esc(i.error)}</small>`:''}</td>
   <td>${i.success_rate!=null?Math.round(i.success_rate*100)+'%':'-'} <small>(${eps.length})</small></td>
   <td>${i.rtc?(i.rtc.enabled?esc(i.rtc.timing):'끔'):'-'}</td><td>${last.latency_ms!=null?esc(last.latency_ms)+' ms, d='+esc((last.delays||[]).join('/')):'-'}</td>
   <td title="청크가 바뀌는 순간의 액션 변화 / 평소 액션 변화. 1에 가까울수록 매끄러움">${ratio.length?'x'+(ratio.reduce((a,b)=>a+b,0)/ratio.length).toFixed(2):'-'}</td>
+  <td>${jointCell(last.joints)}</td>
   <td>${eps.filter(e=>e.video||e.vision_video).map(e=>`${e.video?`<a href="/file?path=${encodeURIComponent(r.dir+'/'+e.video)}" target=_blank>${e.episode}${e.success?'✓':''}</a>`:e.episode}${e.vision_video?` <a href="/file?path=${encodeURIComponent(r.dir+'/'+e.vision_video)}" target=_blank title="정책에 실제로 들어간 카메라 이미지">👁</a>`:''}`).join(' · ')}</td></tr>`}).join('')}</table>`:'<p class=hint>아직 없음</p>'}</div>`}
 function readVla(){const sel=$('#vck').value, p=$('#vckp').value.trim(), d=$('#rdel').value.trim();return {vla:{checkpoint:p||sel,mode:$('#vmode').value,server:$('#vsrv').value.trim(),train_config:$('#vtc').value.trim(),
  openpi_dir:$('#vod').value.trim(),openpi_python:$('#vopy').value.trim(),tokenizer:$('#vtok').value.trim(),action:$('#vact').value,action_steps:num($('#vsteps').value),episodes:num($('#veps').value),prompt:$('#vpr').value,
@@ -255,6 +301,12 @@ function toggleRemote(){const r=document.querySelector('input[name=vwhere]:check
 async function remoteCheck(){try{await api('/api/task',{task:readVla()});toast('학습 서버에 접속하는 중...');const r=await api('/api/vla/remote_check',{});PICK.rcheck=r.lines;toast('연결됨','good');await load()}catch(e){toast(e.message,'err')}}
 async function remoteCkpts(){try{await api('/api/task',{task:readVla()});toast('원격 체크포인트를 찾는 중...');const r=await api('/api/vla/remote_ckpts',{});PICK.rckpts=r.checkpoints;toast(`원격 체크포인트 ${r.checkpoints.length}개`,'good');await load()}catch(e){toast(e.message,'err')}}
 async function checkJoints(){try{await api('/api/task',{task:readVla()});PICK.joints=await api('/api/vla/joints',{});await load()}catch(e){toast(e.message,'err')}}
+
+// per body part: green = normal, amber = something to look at (hover for the verdict and numbers)
+const PART={torso:'몸통',right_arm:'오른팔',left_arm:'왼팔',right_hand:'오른손',left_hand:'왼손'};
+function jointCell(j){if(!j||!Object.keys(j).length)return '-';
+ return Object.entries(j).map(([g,r])=>{const ok=r.verdict=='정상';
+  return `<span class="tag ${ok?'ok':'warn'}" title="${esc(r.verdict)} · 명령 범위 ${(+r.cmd).toFixed(3)} · 실제 ${(+r.moved).toFixed(3)} · 오차 ${(+r.err).toFixed(3)} rad${(r.still_joints||[]).length?' · 안 움직인 관절: '+esc(r.still_joints.join(', ')):''}">${PART[g]||esc(g)}${ok?'':' !'}</span>`}).join(' ')}
 
 // ---------------------------------------------------------------- 5. rl
 function vRl(){const rl=S.task.rl, spec=rl.reward||S.reward_presets[rl.reward_preset]||{terms:[]}, doc=Object.fromEntries(S.reward_terms.map(t=>[t.term,t]));
@@ -328,9 +380,12 @@ async function saveClaude(){await saveTask({claude:{enabled:$('#cen').checked,au
 
 // ---------------------------------------------------------------- jobs + log
 function renderJobs(){$('#jobs').innerHTML=S.jobs.map(j=>`<div class="job ${j.id==JOB?'on':''}" onclick="JOB='${j.id}';LOGSIZE=0;$('#log').textContent='';renderJobs();pollLog()">
- <span>${esc(j.title)}<br><small class=mono style="color:var(--mute)">${esc(j.id)}</small></span><span><span class="tag ${esc(j.status)}">${j.status=='queued'?`대기 (앞 ${j.ahead??'?'}개)`:esc(j.status)}</span>
- ${j.status=='running'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'중지 요청')">중지</button>`:''}${j.status=='queued'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'대기 취소')">취소</button>`:''}</span></div>`).join('')||'<p class=hint style="padding:0 8px">없음</p>';
- $('#rt').textContent='Isaac: '+(S.runtime.mode||'?');$('#cl').textContent='Claude 오늘 '+S.claude.usage.today+'회'}
+ <span>${esc(j.title)}<br><small class=mono style="color:var(--mute)">${esc(j.id)}</small></span><span><span class="tag ${esc(j.status)}">${j.status=='queued'?`대기 (앞 ${j.ahead??'?'}개)`:({running:'실행 중',done:'완료',failed:'실패',stopped:'중지'})[j.status]||esc(j.status)}</span>
+ ${j.status=='running'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'중지 요청')">중지</button>`:''}${j.status=='queued'?`<button class=danger onclick="event.stopPropagation();act(()=>api('/api/job/stop',{id:'${j.id}'}),'대기 취소')">취소</button>`:''}</span></div>`).join('')||'<div class=empty>아직 작업이 없습니다. 장면 만들기, 추론 테스트, 학습을 누르면 여기에 쌓이고 하나씩 차례로 실행됩니다. 누르면 아래에 로그가 나옵니다.</div>';
+ const pill=(id,cls,txt,tip)=>{const e=$('#'+id);e.className='pill '+cls;e.lastChild.textContent?e.lastChild.textContent=txt:e.append(txt);e.title=tip||''};
+ pill('rt',S.runtime.mode&&S.runtime.mode!='none'?'ok':'bad','Isaac: '+(S.runtime.mode||'?'),S.runtime.error||'Isaac Sim 실행 방식 (설정에서 변경)');
+ pill('r2s',S.real_to_sim?'ok':'bad',S.real_to_sim?'Real_to_sim':'Real_to_sim 없음',S.real_to_sim||'이 저장소 옆에 Real_to_sim을 두세요');
+ const u=S.claude.usage;pill('cl',u.today>=(S.task.claude.max_calls_per_day||5)?'warn':'','Claude 오늘 '+u.today+'회','시뮬레이션·학습 중에는 부르지 않습니다. 하루 상한 '+(S.task.claude.max_calls_per_day||5)+'회')}
 async function pollLog(){if(!JOB)return;try{const r=await api(`/api/log?id=${JOB}&since=${LOGSIZE}`);if(r.text){const l=$('#log');const atEnd=l.scrollTop+l.clientHeight>=l.scrollHeight-20;l.textContent+=r.text;if(atEnd)l.scrollTop=l.scrollHeight}LOGSIZE=r.size;$('#logh').textContent='로그 · '+r.job.title}catch(e){}}
 async function load(){S=await api('/api/state');if(!JOB&&S.jobs.length)JOB=S.jobs[0].id;render();renderJobs()}
 let lastJobs='';setInterval(async()=>{try{const s=await api('/api/state');const sig=JSON.stringify(s.jobs.map(j=>[j.id,j.status]));S.jobs=s.jobs;S.claude=s.claude;S.runtime=s.runtime;
