@@ -185,7 +185,7 @@ def camera_for(dataset_key):
     return "head"
 
 
-# RB-Y1 + DG-5F mounts (camera frame: +X forward, +Z up, in the parent link's frame; see README "카메라 위치").
+# RB-Y1 + DG-5F mounts (camera frame: +X forward, +Z up, in the parent link's frame; see docs/MANUAL.md 12).
 #  head: on the pan-tilt head (link_head_2, whose +X is the robot's front), pitched 20 deg down (the person's setting,
 #        2026-12-15); the head joints (head_0 yaw, head_1 pitch) in the initial joint values add to it.
 #  wrist: on the palm side of the wrist, looking forward along the fingers. In the DG-5F palm frame the fingers point
